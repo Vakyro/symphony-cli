@@ -2,10 +2,10 @@
 
 **Actualizado:** 2026-10-31 · por codex/gpt-6.1 · follow-up de P18 integrado y CI de `main` verde
 **Fase actual:** P18 cerrada en `main`: integración inicial `8ab3a47`, corrección de la carrera en `d31711e` y merge final `9549ae1`. CI final `41251278031` ✅ en Windows/macOS/Ubuntu, cobertura, fuzz, GUI, docs, deny y MSRV. El tag `p18-done` permanece en el merge inicial `8ab3a47`; no se publicó release `v*`. **P17 cerrada** (`p17-done`, merge `5f19f0e` en `main`, gate 805 ✅).
-**Paso actual:** P18 completa y cerrada. Iniciar P19.S1 en `phase/p19-orquestacion`; la investigación ya está en PLAN y espera definición de Leo para backend de decisión y umbral de confianza. P19.S2–S7 pueden avanzar en paralelo lógico sin esa decisión.
+**Paso actual:** P19.S1 en curso: fase 1 documental terminada (ADR-0024 aceptado por delegación de Leo según ROADMAP § P19.S1). Pendiente fase 2: implementación y pruebas; bitácora `docs/phases/P19-orquestacion.md`. Backend y umbrales ya decididos.
 **Estado del paso:** `cargo xtask check` local ✅ en el follow-up (`fmt`, Clippy y 829 tests pasaron; 4 omitidos), con `NEXTEST_TEST_THREADS=2`. El CI final de `main` (run `41251278031`) pasó todos los jobs activos, incluida la matriz Windows/macOS/Ubuntu, cobertura y fuzz. La causa fue la carrera `COMPLETED → CANCELLED` en `Runtime::stop`, corregida con una relectura del estado dentro del writer serializado y una prueba de regresión. La meta de −40 % se acepta como aspiración por ruta: solo `same_provider` la alcanza; no se recortará más a costa de contenido. Cifras S1 (BALANCED, antes → después): rotation_context −30,5 %, fallback_quota −34,2 %, manual_switch −2,6 %, same_provider −74,4 % (tabla en `docs/research/tokens-p18-base.md`). L3 live con Codex pasó: dos runs/sesiones distintas, handoff conservó decisión/restricción/archivos; el proveedor reportó 269861 tokens de entrada y 0 de salida (sin baseline live para calcular ahorro comparativo).
 **Responsable:** orquestador de P19.
-**Siguiente:** iniciar **P19** (`phase/p19-orquestacion`; S1 ya tiene la investigación en PLAN, pendiente de Leo el backend de decisión y el umbral de confianza; S2–S7 no dependen de eso). Después P20 → cierre de P16. Plan con modelos por tarea: `docs/progress/PLAN-EJECUCION-2026-10-29.md`. Tags `v*` solo con OK escrito de Leo.
+**Siguiente:** fase 2 de **P19.S1**: implementar ADR-0024 en el worktree asignado, verificar crates afectados y commitear. Después P19.S2–S7 → P20 → cierre de P16. Plan con modelos por tarea: `docs/progress/PLAN-EJECUCION-2026-10-29.md`. Tags `v*` solo con OK escrito de Leo.
 **Seguimientos:** P17 dejó puntos bajos en «Revisión de cierre» de `docs/phases/P17-tui.md`. Hallazgos de Symphony del día en `docs/progress/LEARNINGS.md` § 2026-10-30.
 **P16:** sigue pendiente del veredicto de uso, de S4 en `main` y de P18–P20 para completar los docs as-built y publicar.
 
@@ -125,6 +125,10 @@ Formato: paso · qué hace falta · comando exacto si aplica.
 - P11.5.S9.2 · Handoff entre modelos a media tarea en los cuatro modos de contexto con proveedores reales (Claude/Codex): con OpenCode gratuito dio 429 en 3 corridas. Comando: `SYMPHONY_LIVE=1 cargo nextest run -p symphony-cli --test live_handoff` (ya existe para otros pares).
 
 ## Handoff para el siguiente agente
+
+### P19.S1 · fase 1 documental · 2026-10-31 · codex/gpt-6 · agent-108
+
+ADR-0024 aceptado por delegación de Leo según ROADMAP § P19.S1, con contrato, config opcional, Laya externo y cascada 0.6/0.9. Bitácora creada en `docs/phases/P19-orquestacion.md`. Fase 1 del plan temporal completada; P19.S1 sigue en curso. Próxima sesión: fase 2 (implementación mínima, tests acotados, clippy y fmt; fila del crate en CLAUDE.md). Revisados Cargo.toml y STACK §58: sin cliente HTTP, con Tokio disponible; resolver el adaptador sin dependencia no autorizada. Sin Cargo, xtask, live, nuevas ramas ni push en esta sesión.
 
 ### P18.S7 · cierre documental · 2026-10-31 · kimi-code/kimi-for-coding · agent-103
 
