@@ -2,12 +2,12 @@
 
 | Campo | Valor |
 |---|---|
-| Estado | EN CURSO; S1 implementado |
-| Rama | symphony/48d7hajp/agent-109 (worktree aislado asignado) |
+| Estado | EN CURSO; S1–S2 implementados |
+| Rama | symphony/48d7hajp/agent-110 (worktree aislado asignado) |
 | Inicio / cierre | 2026-10-31 / pendiente |
-| Agentes que trabajaron | codex/gpt-6 (S1, ADR e implementación) |
+| Agentes que trabajaron | codex/gpt-6 (S1, ADR e implementación) · kimi-cli/kimi (S2) |
 | Tag | Pendiente del integrador |
-| Docs usados | PLAN §0–§7 y P19, ROADMAP-2026-10-29 § P19.S1, ADR-0024, CONSTRAINTS, STACK §58 |
+| Docs usados | PLAN §0–§7 y P19, ROADMAP-2026-10-29 § P19.S1–S2, ADR-0024, CONSTRAINTS, STACK §58 |
 
 ## Pasos
 
@@ -37,7 +37,54 @@
 - **Commit de implementación:** `feat: [P19.S1] implementar decisiones tipadas y backend HTTP local`
   (consultar historial por título).
 
+### P19.S2 · Perfiles `@best-coding/@best-reasoning/@fastest/@cheap/@automatic` — ✅
+
+- **Agente:** kimi-cli/kimi · **Fecha:** 2026-10-31.
+- **Qué se hizo:** los cinco perfiles nuevos son profiles más sobre el sistema
+  existente (misma tabla `profile_models`, mismos mecanismos de elección), no un
+  sistema paralelo. Los modelos elegibles se resuelven al iniciar la sesión del
+  agente y al cambiar de modelo (nunca por mensaje), solo entre modelos con
+  créditos (salud distinta de EXHAUSTED/AUTH_ERROR).
+- **Migración y siembra:** `migrations/009_p19_profiles.sql` registra los cinco
+  profiles con pesos derivados de `@code/@reasoning/@fast/@conserve` (editables
+  como los demás); `crates/store/src/lib.rs` sube `user_version` a 9 y
+  `crates/daemon/src/routing.rs` (`PROFILES` a 15 entradas, `traits` siembra
+  `profile_models` con puntajes derivados).
+- **Router:** `symphony_router::automatic_profile` es un clasificador
+  determinista (texto de tarea en es/en) que resuelve `@automatic` a
+  `@reasoning/@fast/@docs/@code` según la tarea.
+- **Daemon (resolución y cascada):** `Choose` gana campos `task` y `decide`;
+  `routing::choose` resuelve `@automatic` con el clasificador y, con backend de
+  decisión configurado (`[decision]`, heredable por proyecto; ADR-0024), pregunta
+  una Choice entre los elegibles y aplica la cascada: Act usa la elección;
+  Confirm, Escalate o error conservan el puntaje determinista del router. Sin
+  backend, todo sigue siendo el router determinista con pesos por perfil.
+  `Runtime`/`Executor` pasan el texto de la tarea y el modelo de decisión;
+  `serve` construye `HttpDecisionModel` con fallback al router.
+- **Archivos clave:** `migrations/009_p19_profiles.sql`,
+  `crates/router/src/lib.rs`, `crates/router/src/tests.rs`,
+  `crates/daemon/src/routing.rs`, `crates/daemon/src/executor.rs`,
+  `crates/daemon/src/runtime.rs`, `crates/daemon/src/server.rs`,
+  `crates/store/src/lib.rs`, `crates/store/src/tests.rs`,
+  `crates/daemon/Cargo.toml`.
+- **Commits:** `feat(routing): [P19.S2] perfiles de orquestación automática en
+  router y migración` y `feat: [P19.S2] resolución de @automatic y cascada del
+  backend de decisión`.
+
 ## Qué funciona (verificado)
+
+### P19.S2
+
+| Funcionalidad | Cómo se verificó | Resultado |
+|---|---|---|
+| Cinco perfiles nuevos eligen lo esperado con fixtures de modelos | Tests del router (uno por perfil) | `@best-coding/@best-reasoning/@fastest/@cheap` puntúan según pesos derivados |
+| Exclusión de modelos sin créditos | Tests del router con salud EXHAUSTED y AUTH_ERROR | Esos modelos nunca se eligen |
+| Clasificador `@automatic` | Tests del router por rama (es/en) | Resuelve a `@reasoning/@fast/@docs/@code` según la tarea |
+| Migración 009 y 15 profiles | Tests de store | `user_version` 9; los cinco nuevos integrados |
+| `@automatic` resuelve al iniciar sesión y al cambiar modelo | Test del daemon por filtro de nombre | Elige el perfil según el texto de la tarea |
+| Cascada del backend de decisión | Tests del daemon con modelo de decisión | Act usa la elección; Confirm/Escalate o error conservan el router |
+
+### P19.S1
 
 | Funcionalidad | Cómo se verificó | Resultado |
 |---|---|---|
@@ -49,8 +96,8 @@
 
 ## Qué está roto o incompleto
 
-No hay fallos conocidos en los crates afectados. Integración con perfiles,
-planeador y delegación pendiente de P19.S2–S5; queda fuera de S1.
+No hay fallos conocidos en los crates afectados. Integración con el
+planeador y la delegación pendiente de P19.S3–S5; queda fuera de S2.
 
 ## Decisiones tomadas
 
@@ -58,6 +105,15 @@ planeador y delegación pendiente de P19.S2–S5; queda fuera de S1.
 - Confianza mínima del lote para no autorizar respuestas menos seguras.
 - HTTP mínimo sobre biblioteca estándar, con límites explícitos y rechazo de
   codificaciones no soportadas.
+- P19.S2: los cinco perfiles son profiles más sobre el sistema existente (misma
+  tabla `profile_models`), con pesos/puntajes derivados de `@code/@reasoning/
+  @fast/@conserve` y editables como los demás; no es un sistema paralelo.
+- P19.S2: la elección entre modelos elegibles solo ocurre al iniciar la sesión
+  del agente y al cambiar de modelo (nunca por mensaje) y solo entre modelos
+  con créditos (salud distinta de EXHAUSTED/AUTH_ERROR).
+- P19.S2: con backend de decisión configurado, la cascada aplica la elección
+  solo en Act; Confirm, Escalate y error conservan el puntaje determinista del
+  router. Sin backend, el comportamiento es idéntico al de antes.
 
 ## Desviaciones del spec
 
@@ -65,10 +121,14 @@ planeador y delegación pendiente de P19.S2–S5; queda fuera de S1.
 |---|---|---|---|
 | PLAN P19.S1 | Backend y umbrales pendientes | Aplicar ADR-0024 | Roadmap y encargo los resuelven |
 | AGENTS / PLAN §4 | Gate completo y rama de fase | Sin xtask ni nueva rama | Encargo explícito: rama actual y gate del integrador |
+| PLAN P19.S2 | «backend de decisión: Confirm y Escalate usan el puntaje determinista» | Implementado exactamente así | — |
 
 ## Dependencias agregadas
 
-Ninguna dependencia externa nueva. Se reutilizan serde, serde_json, thiserror y
+P19.S2: ninguna dependencia externa nueva; `symphony-daemon` depende ahora del
+crate workspace `symphony-decision` (código propio).
+
+P19.S1: ninguna dependencia externa nueva. Se reutilizan serde, serde_json, thiserror y
 core. Cargo.lock no contiene cliente HTTP. STACK §58 reserva reqwest/rustls para
 el futuro modo directo a proveedores, no para este adaptador. Según la alternativa
 expresamente autorizada, se usa std::net::TcpStream y se documenta HTTP mínimo.
@@ -82,6 +142,16 @@ No se ejecutó Laya ni se midieron consumo, latencia de inferencia o calibració
 Antes de cada comando Cargo se ejecutó
 `unset $(env | grep -o '^SYMPHONY_[A-Z_]*')`.
 
+P19.S2 (shell efectivamente PowerShell: `;` y `$LASTEXITCODE`):
+
+- `cargo nextest run -p symphony-router -p symphony-store`: **95 pasaron** (0 fallos).
+- `cargo nextest run -p symphony-daemon -E 'not(binary(daemon))' p19`: ✅ (filtro
+  por nombre de tests P19.S2 del daemon).
+- `cargo clippy -p symphony-router -p symphony-store -p symphony-daemon --all-targets -- -D warnings`: ✅ (0 warnings).
+- `cargo fmt --all -- --check`: ✅.
+
+P19.S1:
+
 - `cargo nextest run -p symphony-decision -p symphony-core`: **82 pasaron, 0 omitidos**.
 - `cargo clippy -p symphony-decision -p symphony-core --all-targets -- -D warnings`: ✅.
 - `cargo fmt --all`: ✅.
@@ -93,14 +163,16 @@ Antes de cada comando Cargo se ejecutó
 
 ## Estado final
 
-S1 implementado y verificado por crate. Plan temporal de una sola fase actualizado;
+S1 y S2 implementados y verificados por crate (95 tests router+store, tests P19
+del daemon, Clippy y fmt en verde). Plan temporal de una sola fase actualizado;
 no se commitea ni se borra. Sin proveedores reales, instalaciones, push o cambios
-de rama.
+de rama. Gate completo e integración: integrador.
 
 ## Notas para el siguiente agente
 
-Continuar P19.S2 en otra sesión. Resolver la configuración con
-`Config::decision_for_project`, crear el adaptador opcional y consumir únicamente
-resultados validados. El servidor debe implementar el contrato documentado:
-no se ha validado compatibilidad nativa con Laya. La cascada devuelve la política;
-el llamador conserva el router determinista como fallback.
+Continuar P19.S3 (planeador) en otra sesión. Los perfiles `@best-coding/
+@best-reasoning/@fastest/@cheap/@automatic` ya son profiles normales: el
+planeador puede referenciarlos sin mecanismo nuevo. Para la delegación (S4),
+`routing::choose` ya acepta el texto de la tarea y el modelo de decisión opcional;
+reutilizar esa firma. El servidor de decisión debe implementar el contrato
+documentado: no se ha validado compatibilidad nativa con Laya.
