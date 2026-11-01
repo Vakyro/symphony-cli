@@ -366,8 +366,8 @@ pub fn explain(
 
 // --- puntajes iniciales (bootstrap, editables) -------------------------------------------
 
-/// Orden de los siete profiles de `002_health.sql`.
-const PROFILES: [&str; 10] = [
+/// Orden de los profiles de `002_health.sql`, `008_work_kinds.sql` y `009_p19_profiles.sql`.
+const PROFILES: [&str; 15] = [
     "@code",
     "@debug",
     "@fast",
@@ -378,12 +378,17 @@ const PROFILES: [&str; 10] = [
     "@write",
     "@media",
     "@research",
+    "@best-coding",
+    "@best-reasoning",
+    "@fastest",
+    "@cheap",
+    "@automatic",
 ];
 
 struct Traits {
     window: Option<i64>,
     speed: Option<SpeedClass>,
-    scores: [f64; 10],
+    scores: [f64; 15],
 }
 
 /// Metadata aproximada por familia de modelo. Son puntos de partida editables, no verdades:
@@ -493,7 +498,11 @@ fn traits(model_id: &str) -> Traits {
         };
     // Los profiles de trabajo que no es código (ADR-0020) parten de lo que cada modelo ya hace
     // bien: escribir como en `@docs`, investigar como en `@reasoning` y orquestar herramientas
-    // multimedia entre código y documentos. Puntos de partida editables, como el resto.
+    // multimedia entre código y documentos. Los de orquestación automática (P19.S2) derivan del
+    // objetivo que representan: programar/razonar como los perfiles clásicos, velocidad como
+    // `@fast`, barato como `@conserve` (la cuota escasa pesa) y `@automatic` parte de `@code`
+    // (su profile real lo elige el clasificador por tarea en el router). Puntos de partida
+    // editables, como el resto.
     let [code, debug, fast, reason, docs, review, conserve] = base;
     let scores = [
         code,
@@ -506,6 +515,11 @@ fn traits(model_id: &str) -> Traits {
         docs,
         f64::midpoint(code, docs),
         reason,
+        code,
+        reason,
+        fast,
+        conserve,
+        code,
     ];
     Traits {
         window,
@@ -551,7 +565,7 @@ mod tests {
             "opencode/opencode-go:gpt-oss-120b",
             "moonshot/k3.1-pro",
         ] {
-            assert_ne!(traits(id).scores, [0.5; 10], "{id}");
+            assert_ne!(traits(id).scores, [0.5; 15], "{id}");
         }
         // Astra es la cima: supera a Sol en código.
         assert!(traits("openai/gpt-6-astra").scores[0] > traits("openai/gpt-6-sol").scores[0]);

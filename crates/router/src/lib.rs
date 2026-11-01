@@ -413,6 +413,35 @@ fn explain(
     out.join("\n")
 }
 
+/// Profile concreto al que resuelve `@automatic` según el texto de la tarea (P19.S2).
+/// Clasificador determinista por palabras clave (es/en): mismo texto, mismo profile. Solo
+/// elige los pesos con los que el router puntúa; sin texto cae en `@code`.
+pub fn automatic_profile(task: Option<&str>) -> &'static str {
+    let Some(t) = task.map(str::to_lowercase) else {
+        return "@code";
+    };
+    let has = |s: &str| t.contains(s);
+    if has("razon")
+        || has("reason")
+        || has("investiga")
+        || has("investigat")
+        || has("anali")
+        || has("debug")
+        || has("depura")
+        || has("arquitectura")
+        || has("architect")
+    {
+        "@reasoning"
+    } else if has("rápido") || has("rapido") || has("quick") || has("trivial") || has("typo") {
+        "@fast"
+    } else if has("document") || has("readme") || has("traduc") || has("translat") || has("redacta")
+    {
+        "@docs"
+    } else {
+        "@code"
+    }
+}
+
 /// Elige el modelo para `req` entre `candidates`.
 pub fn route(candidates: &[Candidate], req: &Request) -> Decision {
     let mut evaluated: Vec<Evaluated> = candidates.iter().map(|c| evaluate(c, req)).collect();
