@@ -171,6 +171,9 @@ pub struct Inner {
     pub(crate) chat_switch_tokens: AtomicU64,
     /// Profile con el que se evalúa un failover cuando el agente no tiene uno (`routing.default_profile`).
     pub(crate) default_profile: Mutex<String>,
+    /// Backend de decisión (ADR-0024): `None` = router determinista solo. Lo fija `serve` desde
+    /// `[decision]` (config heredable por proyecto).
+    pub(crate) decide: Mutex<Option<Arc<dyn symphony_decision::DecisionModel + Send + Sync>>>,
     /// File watchers, uno por proyecto (P09.S5).
     pub(crate) watchers: crate::watcher::Watchers,
     pub(crate) graphs: crate::project_graph::Graphs,
@@ -255,6 +258,7 @@ impl Runtime {
                 activity: Mutex::default(),
                 chat_switch_tokens: AtomicU64::new(0),
                 default_profile: Mutex::new("@code".into()),
+                decide: Mutex::new(None),
                 watchers: crate::watcher::Watchers::default(),
                 graphs: crate::project_graph::Graphs::default(),
                 batches: Mutex::default(),
@@ -368,6 +372,23 @@ impl Runtime {
         if let Ok(mut p) = self.default_profile.lock() {
             *p = profile.to_string();
         }
+    }
+
+    /// Fija el backend de decisión (lo construye `serve` desde `[decision]`).
+    pub fn set_decision_model(
+        &self,
+        model: Option<Arc<dyn symphony_decision::DecisionModel + Send + Sync>>,
+    ) {
+        if let Ok(mut d) = self.decide.lock() {
+            *d = model;
+        }
+    }
+
+    /// El backend de decisión configurado, si lo hay.
+    pub(crate) fn decision_model(
+        &self,
+    ) -> Option<Arc<dyn symphony_decision::DecisionModel + Send + Sync>> {
+        self.decide.lock().ok().and_then(|d| d.clone())
     }
 
     pub(crate) fn default_profile(&self) -> String {
@@ -520,6 +541,8 @@ impl Runtime {
                 }
                 let choose = crate::routing::Choose {
                     profile: profile.clone(),
+                    task: Some(task_text.clone()),
+                    decide: self.decision_model(),
                     ..Default::default()
                 };
                 let decision = self.read(|c| self.evaluate(c, &choose))?;

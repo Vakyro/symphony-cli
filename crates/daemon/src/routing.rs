@@ -2,10 +2,15 @@
 //! (`symphony-router`) y guarda la decisión con todos los modelos evaluados (`/explain-route`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 use symphony_core::{AgentId, Health, RejectReason, RoutingDecisionId, RoutingTrigger, SpeedClass};
+use symphony_decision::{
+    Cascade, Decision as BackendDecision, DecisionModel, Question, Request as BackendRequest,
+    cascade,
+};
 use symphony_router::{Candidate, Decision, Exclusion, Request, Weights, route};
 use symphony_store::health as db;
 use symphony_store::repo::RepoError;
@@ -29,6 +34,11 @@ pub struct Choose {
     /// Elección manual del usuario: puede gastar la reserva de cuota.
     pub allow_reserve: bool,
     pub needed_context: Option<u64>,
+    /// Texto de la tarea (P19.S2): resuelve `@automatic` y es el estado que ve el backend de
+    /// decisión. Solo se toma al iniciar la sesión y al cambiar de modelo, nunca por mensaje.
+    pub task: Option<String>,
+    /// Backend de decisión (ADR-0024). `None` = router determinista solo.
+    pub decide: Option<Arc<dyn DecisionModel + Send + Sync>>,
 }
 
 pub fn profile_weights(conn: &Connection, profile: &str) -> Result<Option<Weights>, RepoError> {
@@ -164,6 +174,42 @@ pub fn candidates(
     Ok(out)
 }
 
+/// Pregunta al backend de decisión una `Choice` entre los elegibles y aplica la cascada
+/// (ADR-0024): `Act` sustituye la elección; `Confirm` y `Escalate` (o cualquier error)
+/// conservan el puntaje determinista del router.
+fn apply_decision_backend(decision: &mut Decision, model: &dyn DecisionModel, task: &str) {
+    let eligible: Vec<&str> = decision
+        .evaluated
+        .iter()
+        .filter(|e| e.eligible)
+        .map(|e| e.model_id.as_str())
+        .collect();
+    if eligible.len() < 2 {
+        return; // Un solo elegible: la elección ya está hecha.
+    }
+    let request = BackendRequest {
+        state: task.to_string(),
+        questions: vec![Question::Choice {
+            prompt: "Elige el modelo que ejecutará la tarea".into(),
+            options: eligible.iter().map(|s| (*s).to_string()).collect(),
+        }],
+    };
+    let result = model.decide(&request);
+    if cascade(Some(&result)) != Cascade::Act {
+        return;
+    }
+    if let Ok(validated) = &result
+        && let Some(BackendDecision::Choice { index, .. }) = validated.decisions().first()
+        && let Some(picked) = eligible.get(*index)
+    {
+        decision.selected = Some((*picked).to_string());
+        decision.explanation = format!(
+            "{}\nEl backend de decisión eligió {} (confianza alta).",
+            decision.explanation, picked
+        );
+    }
+}
+
 /// Elige un modelo para `choose.profile`. `Err(NotFound)` si el profile no existe.
 pub fn choose(
     conn: &Connection,
@@ -172,11 +218,18 @@ pub fn choose(
     now: i64,
     c: &Choose,
 ) -> Result<Decision, RepoError> {
-    let weights = profile_weights(conn, &c.profile)?.ok_or_else(|| RepoError::NotFound {
+    // `@automatic` no es un profile de puntaje: el clasificador determinista lo resuelve a un
+    // profile concreto según el texto de la tarea (P19.S2). Sin texto cae en `@code`.
+    let resolved = if c.profile == "@automatic" {
+        symphony_router::automatic_profile(c.task.as_deref())
+    } else {
+        c.profile.as_str()
+    };
+    let weights = profile_weights(conn, resolved)?.ok_or_else(|| RepoError::NotFound {
         entity: "profile",
         id: c.profile.clone(),
     })?;
-    let mut cands = candidates(conn, has_adapter, &c.profile, cfg, now)?;
+    let mut cands = candidates(conn, has_adapter, resolved, cfg, now)?;
     if let Some(only) = &c.only_provider {
         cands.retain(|m| &m.provider_id == only);
     }
@@ -186,18 +239,26 @@ pub fn choose(
     if let Some(skip) = &c.skip_model {
         cands.retain(|m| &m.model_id != skip);
     }
-    Ok(route(
+    let mut decision = route(
         &cands,
         &Request {
             now,
-            profile: &c.profile,
+            profile: resolved,
             weights,
             needed_context: c.needed_context,
             need_tools: true,
             allow_reserve: c.allow_reserve,
             excluded: &c.excluded,
         },
-    ))
+    );
+    if let Some(model) = &c.decide {
+        apply_decision_backend(
+            &mut decision,
+            model.as_ref(),
+            c.task.as_deref().unwrap_or(""),
+        );
+    }
+    Ok(decision)
 }
 
 /// Lo que identifica una decisión al guardarla.
@@ -552,8 +613,17 @@ pub fn bootstrap(conn: &Connection) -> Result<(), RepoError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::traits;
+    use super::{Choose, choose, traits};
+    use crate::health::HealthConfig;
+    use rusqlite::Connection;
+    use std::sync::Arc;
+    use symphony_core::{Health, ProviderState, QuotaCertainty};
+    use symphony_decision::{
+        Decision as BackendDecision, DecisionModel, Error as BackendError, Question, Request,
+        ValidatedDecisions,
+    };
 
     /// Los modelos de P15.5.S1 no caen en el puntaje neutro (0,5) de «familia desconocida».
     #[test]
@@ -569,5 +639,209 @@ mod tests {
         }
         // Astra es la cima: supera a Sol en código.
         assert!(traits("openai/gpt-6-astra").scores[0] > traits("openai/gpt-6-sol").scores[0]);
+    }
+
+    /// Dos proveedores READY con modelos de distinta familia (lento/bueno vs rápido) y los
+    /// `profile_models` de los 15 profiles sembrados.
+    fn seeded() -> Connection {
+        let conn = symphony_store::open_in_memory().unwrap();
+        conn.execute_batch(
+            "INSERT INTO providers (id, display_name, cli_name, adapter_mode, setup_state) VALUES
+                 ('anthropic','Claude','claude','CLI','READY'),
+                 ('openai','Codex','codex','CLI','READY');
+             INSERT INTO models (id, provider_id, cli_model_id, display_name, discovered_at) VALUES
+                 ('anthropic/claude-opus','anthropic','opus','Opus',0),
+                 ('anthropic/claude-haiku','anthropic','haiku','Haiku',0),
+                 ('openai/gpt-5.5','openai','gpt-5.5','GPT',0);",
+        )
+        .unwrap();
+        super::bootstrap(&conn).unwrap();
+        conn
+    }
+
+    fn exhaust(conn: &Connection, provider: &str) {
+        symphony_store::health::ensure_account(conn, provider, 0).unwrap();
+        symphony_store::health::put_health(
+            conn,
+            provider,
+            None,
+            &Health {
+                state: ProviderState::Exhausted,
+                certainty: QuotaCertainty::Unknown,
+                remaining: None,
+                retry_after_at: None,
+                reset_at: Some(i64::MAX), // El reinicio no ha pasado: agotado vigente.
+                evidence: None,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+    }
+
+    /// `@automatic` se resuelve con el clasificador determinista según el texto de la tarea y
+    /// luego puntúa como el profile concreto (P19.S2).
+    #[test]
+    fn p19_automatic_resuelve_profile_segun_la_tarea() {
+        let conn = seeded();
+        let has_adapter = |_: &str| true;
+        let cfg = HealthConfig::default();
+        let pick = |task: Option<&str>| {
+            choose(
+                &conn,
+                &has_adapter,
+                &cfg,
+                0,
+                &Choose {
+                    profile: "@automatic".into(),
+                    task: task.map(str::to_string),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .selected
+        };
+        // «investiga»/«reason» → `@reasoning` → Opus es la familia alta.
+        assert_eq!(
+            pick(Some("investiga la arquitectura del router")),
+            Some("anthropic/claude-opus".to_string())
+        );
+        // «typo»/«rápido» → `@fast` → Haiku es la familia rápida.
+        assert_eq!(
+            pick(Some("arregla el typo rápido")),
+            Some("anthropic/claude-haiku".to_string())
+        );
+        // Sin texto cae en `@code`, donde Opus puntúa más alto.
+        assert_eq!(pick(None), Some("anthropic/claude-opus".to_string()));
+        // El perfil nuevo `@best-reasoning` existe y puntúa como `@reasoning`.
+        assert_eq!(
+            choose(
+                &conn,
+                &has_adapter,
+                &cfg,
+                0,
+                &Choose {
+                    profile: "@best-reasoning".into(),
+                    task: Some("reason about the design".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .selected,
+            Some("anthropic/claude-opus".to_string())
+        );
+    }
+
+    /// Ningún elegible: un proveedor `EXHAUSTED` queda fuera aunque su `base_score` sea el más
+    /// alto (solo entran modelos con créditos).
+    #[test]
+    fn p19_choose_excluye_modelos_sin_creditos() {
+        let conn = seeded();
+        let has_adapter = |_: &str| true;
+        let cfg = HealthConfig::default();
+        exhaust(&conn, "anthropic");
+        let decision = choose(
+            &conn,
+            &has_adapter,
+            &cfg,
+            0,
+            &Choose {
+                profile: "@best-coding".into(),
+                task: Some("implementa el perfil".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Anthropic agotado: gana el de OpenAI pese a que Opus puntúa más en código.
+        assert_eq!(decision.selected.as_deref(), Some("openai/gpt-5.5"));
+        let opus = decision
+            .evaluated
+            .iter()
+            .find(|e| e.model_id == "anthropic/claude-opus")
+            .unwrap();
+        assert!(!opus.eligible);
+        assert_eq!(opus.reject, Some(symphony_core::RejectReason::Exhausted));
+    }
+
+    /// Backend de decisión en memoria: `pick` fija la opción elegida y `confidence` la cascada.
+    struct FakeBackend {
+        pick: usize,
+        confidence: f64,
+        fail: bool,
+    }
+
+    impl DecisionModel for FakeBackend {
+        fn decide(&self, request: &Request) -> Result<ValidatedDecisions, BackendError> {
+            if self.fail {
+                return Err(BackendError::Invalid("backend caído".into()));
+            }
+            let Question::Choice { options, .. } = &request.questions[0] else {
+                panic!("se esperaba una Choice");
+            };
+            let mut probabilities = vec![0.0; options.len()];
+            probabilities[self.pick] = self.confidence;
+            probabilities[1 - self.pick] = 1.0 - self.confidence;
+            ValidatedDecisions::new(
+                request,
+                vec![BackendDecision::Choice {
+                    index: self.pick,
+                    probabilities,
+                }],
+            )
+        }
+    }
+
+    /// Con backend configurado: `Act` (confianza > 0,9) usa la elección del backend entre los
+    /// elegibles; `Confirm`/`Escalate` y los errores conservan el puntaje determinista.
+    #[test]
+    fn p19_backend_de_decision_aplica_la_cascada() {
+        let conn = seeded();
+        let has_adapter = |_: &str| true;
+        let cfg = HealthConfig::default();
+        // Determinista: `@reasoning` elige Opus. El backend prefiere a GPT con confianza alta.
+        let with = |backend: Arc<dyn DecisionModel + Send + Sync>| {
+            choose(
+                &conn,
+                &has_adapter,
+                &cfg,
+                0,
+                &Choose {
+                    profile: "@reasoning".into(),
+                    task: Some("analiza el fallback".into()),
+                    decide: Some(backend),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .selected
+        };
+        // Act: la elección del backend sustituye al puntaje del router.
+        assert_eq!(
+            with(Arc::new(FakeBackend {
+                pick: 1,
+                confidence: 0.95,
+                fail: false,
+            })),
+            Some("openai/gpt-5.5".to_string())
+        );
+        // Confirm (0,6–0,9) y Escalate (< 0,6): el router determinista decide.
+        for confidence in [0.8, 0.5] {
+            assert_eq!(
+                with(Arc::new(FakeBackend {
+                    pick: 1,
+                    confidence,
+                    fail: false,
+                })),
+                Some("anthropic/claude-opus".to_string())
+            );
+        }
+        // Un error del backend conserva el fallback determinista.
+        assert_eq!(
+            with(Arc::new(FakeBackend {
+                pick: 1,
+                confidence: 1.0,
+                fail: true,
+            })),
+            Some("anthropic/claude-opus".to_string())
+        );
     }
 }

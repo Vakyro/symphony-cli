@@ -29,6 +29,7 @@ symphony-adapter-copilot = { path = "../adapters/copilot" }
 symphony-adapter-kimi = { path = "../adapters/kimi" }
 symphony-adapter-opencode = { path = "../adapters/opencode" }
 symphony-context = { path = "../context" }
+symphony-decision = { path = "../decision" }
 symphony-router = { path = "../router" }
 symphony-scheduler = { path = "../scheduler" }
 symphony-core = { path = "../core" }

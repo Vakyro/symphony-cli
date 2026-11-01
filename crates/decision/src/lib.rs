@@ -153,6 +153,18 @@ pub trait DecisionModel {
     fn decide(&self, request: &Request) -> Result<ValidatedDecisions, Error>;
 }
 
+impl std::fmt::Debug for dyn DecisionModel + '_ {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DecisionModel")
+    }
+}
+
+impl std::fmt::Debug for dyn DecisionModel + Send + Sync + '_ {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DecisionModel")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cascade {
     Act,

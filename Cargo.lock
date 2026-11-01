@@ -2923,6 +2923,7 @@ dependencies = [
  "symphony-adapter-opencode",
  "symphony-context",
  "symphony-core",
+ "symphony-decision",
  "symphony-git",
  "symphony-object-store",
  "symphony-plugins",

@@ -254,6 +254,23 @@ fn project_kind_profile(home: &Path) -> Option<&'static str> {
     (kind != symphony_core::ProjectKind::Code).then(|| kind.default_profile())
 }
 
+/// `[decision]` efectiva para este daemon: la del usuario con lo que `project.toml` sobreescriba
+/// (ADR-0024, P19.S2). Fuera de un proyecto, la global tal cual.
+fn decision_config_for(
+    home: &Path,
+    config: &symphony_core::Config,
+) -> Result<symphony_core::DecisionConfig, DaemonError> {
+    let root = home
+        .parent()
+        .filter(|_| home.file_name().is_some_and(|n| n == ".symphony"));
+    match root {
+        Some(root) => config
+            .decision_for_project(root)
+            .map_err(|e| DaemonError::Config(Box::new(e))),
+        None => Ok(config.decision.clone()),
+    }
+}
+
 /// `<proyecto>/.symphony/.gitignore`: el estado del daemon (base, worktrees, logs) no entra a git;
 /// `project.toml` sí. Solo cuando el home es de un proyecto y no el del usuario (ADR-0018).
 fn ignore_state_in_git(home: &Path) {
@@ -340,6 +357,22 @@ pub async fn serve(home: &Path, shutdown: CancellationToken) -> Result<(), Daemo
         bus.clone(),
         crate::providers::builtin_arc(&permissions),
         hook_cmd,
+    );
+    // Backend de decisión (ADR-0024): `[decision]` del usuario con lo que el proyecto
+    // sobreescriba. Sin backend (o si falla al construirlo) todo cae al router determinista.
+    let decision_cfg = decision_config_for(home, &config)?;
+    let decision_model =
+        symphony_decision::HttpDecisionModel::from_config(&decision_cfg).map_err(|e| {
+            DaemonError::Config(Box::new(symphony_core::ConfigError::Invalid {
+                path: symphony_core::SymphonyHome::user_for(home)
+                    .root()
+                    .join("config.toml"),
+                message: format!("[decision]: {e}"),
+            }))
+        })?;
+    runtime.set_decision_model(
+        decision_model
+            .map(|m| Arc::new(m) as Arc<dyn symphony_decision::DecisionModel + Send + Sync>),
     );
     runtime.watch_active_projects();
     let reclaim = runtime.clone();
