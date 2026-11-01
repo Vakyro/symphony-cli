@@ -3,7 +3,9 @@
 
 mod ansi;
 mod config;
+mod decision;
 mod enums;
+pub use decision::{DecisionBackend, DecisionConfig, DecisionOverride, loopback_endpoint};
 mod health;
 mod ids;
 pub mod learning;

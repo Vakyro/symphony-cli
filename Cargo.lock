@@ -2944,6 +2944,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "symphony-decision"
+version = "0.9.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "symphony-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "symphony-git"
 version = "0.9.0"
 dependencies = [

@@ -92,6 +92,7 @@ Provider CLIs also report through their hooks: the hook runs `symphony hook emit
 | `git` | Git CLI wrapper: worktrees, status, diff. |
 | `process` | Process supervisor: spawn, stream, kill-tree (ADR-0002). |
 | `adapters/common` | `ProviderAdapter` trait + shared parsing. One crate per provider: `claude`, `codex`, `kimi`, `antigravity`, `copilot`, `opencode` (ADR-0012). |
+| `decision` | Decisiones Choice/Score/Noul validadas, cascada pura y HTTP opcional de loopback (ADR-0024). |
 | `router` | Deterministic model router: availability filter → weighted score per profile → explanation. No I/O, no LLM. |
 | `scheduler` | Pure P08 logic: operation classifier (classes 0–4), queue with heavy slots and `explain`, task DAG, phase plans, validation tiers. |
 | `context` | Context engine: handoff assembler (modes RAW/SAFE/BALANCED/AGGRESSIVE), `ctx://` URIs, chunking, deterministic compressors, tree-sitter AST levels L0–L5. |

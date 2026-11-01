@@ -2,6 +2,8 @@
 
 Registro append-only. Una línea al inicio y un resumen al cierre de cada sesión.
 
+- 2026-10-31 · codex/gpt-6 · inicio y cierre · P19.S1 implementación · rama symphony/48d7hajp/agent-109: contrato Choice/Score/Noul validado, cascada pura, HTTP loopback con TcpStream y timeout total, configuración con herencia parcial por proyecto. 82 tests de decision/core y Clippy de ambos pasaron; fmt y diff --check limpios. CLAUDE, bitácora y STATUS actualizados. Sin gate completo, live, push ni cambios de rama; integración con perfiles pendiente de S2.
+
 - 2026-10-31 · codex/gpt-6 · inicio y cierre · P19.S1 fase 1 · rama symphony/48d7hajp/agent-108: ADR-0024 escrito antes de implementar, aceptado por delegación de Leo; contrato tipado, config opcional, loopback, Laya externo, bordes 0.6/0.9 y fallback. Bitácora P19 creada, STATUS y lista de ADRs actualizados. Verificación: revisión documental y git diff --check. Sin Cargo, live, creación de rama ni push. Implementación reservada a fase 2 por instrucción de Symphony.
 
 - 2026-10-31 · codex/gpt-6.1 · follow-up de P18.S7: CI de `main` encontró carrera en `Runtime::stop` (`COMPLETED → CANCELLED`) en `soak_with_two_restarts` para macOS y cobertura. El writer ahora vuelve a leer el agente dentro de la transacción; test de resultado completado 1 passed, soak 1 passed y gate local 829 passed/4 skipped. Pendientes CI remoto y segundo merge; `p18-done` sigue apuntando al merge inicial `8ab3a47`.
