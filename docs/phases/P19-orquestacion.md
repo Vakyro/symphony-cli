@@ -2,12 +2,12 @@
 
 | Campo | Valor |
 |---|---|
-| Estado | EN CURSO; S1–S2 implementados |
+| Estado | EN CURSO; S1–S2 implementados, S6 (lista de paridad) completado |
 | Rama | symphony/48d7hajp/agent-110 (worktree aislado asignado) |
 | Inicio / cierre | 2026-10-31 / pendiente |
-| Agentes que trabajaron | codex/gpt-6 (S1, ADR e implementación) · kimi-cli/kimi (S2) |
+| Agentes que trabajaron | codex/gpt-6 (S1, ADR e implementación) · kimi-cli/kimi (S2) · antigravity/gemini-4-argon (S6) |
 | Tag | Pendiente del integrador |
-| Docs usados | PLAN §0–§7 y P19, ROADMAP-2026-10-29 § P19.S1–S2, ADR-0024, CONSTRAINTS, STACK §58 |
+| Docs usados | PLAN §0–§7 y P19, ROADMAP-2026-10-29 § P19.S1–S2 y S6, ADR-0024, CONSTRAINTS, STACK §58 |
 
 ## Pasos
 
@@ -70,6 +70,44 @@
 - **Commits:** `feat(routing): [P19.S2] perfiles de orquestación automática en
   router y migración` y `feat: [P19.S2] resolución de @automatic y cascada del
   backend de decisión`.
+
+### P19.S6 · Chat principal con paridad Claude Code — ✅
+
+- **Agente:** antigravity/gemini-4-argon · **Fecha:** 2026-11-04.
+- **Qué se hizo:** auditoría código a código de las 20 capacidades de Claude Code
+  (edición con diff, lectura/búsqueda, shell, plan mode, lista de tareas, slash
+  commands, `/compact`, `/init`, memoria `CLAUDE.md`, permisos, subagentes, MCP,
+  hooks, skills, reanudar sesión, imágenes, streaming, interrupción con `Esc`,
+  historial de entrada y cambio de modelo) contrastadas con el estado actual del
+  chat general (`Screen::Chat`) en `docs/research/paridad-claude-code.md`,
+  citando archivos y funciones verificados (`crates/tui/src`,
+  `crates/daemon/src/{executor.rs,chat_merge.rs,skills.rs,context_mcp.rs,server.rs,views.rs,plan.rs}`,
+  `crates/cli/src/{mcp.rs,harness.rs}` y `crates/adapters/*`).
+- **Huecos priorizados (resumen):**
+  - *Alta (agente que edita y responde bien)*:
+    1. `Esc` en `Screen::Chat` (`App::chat_key`) sale a `Screen::Home` y
+       `Runtime::stop` marca el agente como `Cancelled` terminal; falta
+       interrumpir solo el turno activo dejando el chat en `Ready`.
+    2. `parse_standard_hook` solo extrae `tool_input.command`, por lo que
+       `Read`/`Edit`/`Write`/`Grep`/`Glob` no muestran ruta ni `+N −M` en
+       `tool_line` de `Screen::Chat` (ni se consulta `agent.diff` en el chat).
+    3. Escribir `/comando` en `Screen::Chat` (`App::chat_send`) envía el texto
+       literal al modelo en vez de ejecutar `/compact`, `/init`, `/clear`,
+       `/model`, `/diff`, `/help` u `/orchester`.
+    4. Inyectar `AGENTS.md`/`CLAUDE.md` y `.symphony/skills/` en el harness
+       para proveedores distintos de Claude (`skills::catalog` y `skill_prefix`
+       hoy solo cubren `anthropic`/`openai`).
+    5. Añadir cursor móvil e historial de prompts (`↑`/`↓`) en `chat_input`.
+  - *Media*: vista previa/despliegue de `stdout`/`stderr` de `shell` en el chat;
+    `/compact` universal vía `symphony_assembler::assemble`; `plan mode`
+    conmutable en `Screen::Chat`; abrir `Screen::ModelPicker` con profiles
+    (`@best-coding`, etc.) desde el chat; autocompletado `@archivo`.
+  - *Baja*: streaming de bloques `thinking`/`reasoning`; herramienta `todo` en
+    el chat; confirmación interactiva de permisos en TUI; adjuntar imágenes.
+- **Archivos clave:** `docs/research/paridad-claude-code.md`,
+  `docs/phases/P19-orquestacion.md`.
+- **Pendientes:** implementación de las tareas priorizadas de alta y media
+  prioridad en sesiones siguientes de P19.S6, y pasos P19.S3–S5.
 
 ## Qué funciona (verificado)
 
