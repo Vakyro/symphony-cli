@@ -942,3 +942,29 @@ fn checkpoint_base_skips_invalid_checkpoints() {
     assert_eq!(base.objective, "uno", "título de la tarea");
     assert_eq!(base.next_step, None);
 }
+
+#[test]
+fn forget_agent_drops_its_memory_but_keeps_runs_and_other_agents() {
+    let conn = seeded();
+    let a = symphony_core::AgentId::new();
+    let id = a.to_string();
+    insert_agent(&conn, &id, "t1", 1, "COMPLETED").unwrap();
+    insert_agent(&conn, "otro", "t2", 2, "RUNNING").unwrap();
+    insert_run(&conn, "r1", &id, 1, Some(5)).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO checkpoints (id, agent_id, run_id, seq, objective, created_at) VALUES ('c1','{id}','r1',1,'x',0);
+         UPDATE agent_runs SET start_checkpoint_id = 'c1' WHERE id = 'r1';
+         INSERT INTO messages (id, agent_id, run_id, role, content, created_at) VALUES ('m1','{id}','r1','USER','hola',1);
+         INSERT INTO messages (id, agent_id, role, content, created_at) VALUES ('m2','otro','USER','sigo',1);
+         INSERT INTO events (project_id, agent_id, run_id, type, source, payload_json, occurred_at) VALUES ('p1','{id}','r1','AgentStarted','HOOK','{{}}',0);"
+    ))
+    .unwrap();
+    crate::repo::forget_agent(&conn, a, 9).unwrap();
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT COUNT(*) FROM messages"), 1, "solo queda la del otro agente");
+    assert_eq!(count("SELECT COUNT(*) FROM checkpoints"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM events WHERE agent_id IS NOT NULL"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM agent_runs WHERE start_checkpoint_id IS NULL"), 1);
+    assert_eq!(count("SELECT archived_at FROM agents WHERE number = 1"), 9);
+    assert_eq!(count("SELECT COUNT(*) FROM agents WHERE archived_at IS NULL"), 1);
+}

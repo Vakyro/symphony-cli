@@ -109,12 +109,8 @@ async fn tui_drives_a_real_daemon_over_ipc_only() {
         d.key(KeyCode::Enter).await;
     }
     assert_eq!(d.app.screen, Screen::Chat);
-    d.key(KeyCode::Esc).await;
-    assert_eq!(d.app.screen, Screen::Home);
-
-    // 05 por la barra de comandos → 06 vista del agente.
-    d.key(KeyCode::Char(':')).await;
-    d.typed("spawn claude/sonnet agrega una seccion de uso al README")
+    // 05 con `/spawn` desde el chat → 06 vista del agente.
+    d.typed("/spawn claude/sonnet agrega una seccion de uso al README")
         .await;
     d.key(KeyCode::Enter).await;
     d.until("agente creado", |a| {

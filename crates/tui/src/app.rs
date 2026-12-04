@@ -21,8 +21,6 @@ pub enum Screen {
     FirstRun,
     /// 03 Provider Setup.
     ProviderSetup,
-    /// 04 Home.
-    Home,
     /// 05 New Agent.
     NewAgent,
     /// 13 Model Picker.
@@ -108,6 +106,49 @@ impl Tab {
         Tab::ALL.iter().position(|t| *t == self).unwrap_or(0)
     }
 }
+
+/// Una opción del desplegable del chat (`/`, `$`, `@`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    /// Lo que reemplaza a la palabra que se escribe.
+    pub insert: String,
+    pub label: String,
+    pub desc: String,
+    /// Comando de Symphony (Enter lo corre) y no texto para el modelo.
+    pub command: bool,
+}
+
+/// Comandos de Symphony que se escriben en el chat con `/`. Lo demás que empiece con `/` va al
+/// modelo (las skills de Claude).
+pub const CHAT_COMMANDS: [(&str, &str); 18] = [
+    ("spawn", "lanza un agente: /spawn [modelo] <tarea>"),
+    ("orchester", "planea una tarea y la reparte entre agentes"),
+    ("agente", "abre un agente: /agente <nombre>"),
+    ("nuevo", "formulario de agente nuevo"),
+    ("proveedores", "estado, cuotas y login de los proveedores"),
+    ("recovery", "problemas por recuperar"),
+    ("tareas", "lista de tareas"),
+    ("milestones", "milestones del proyecto"),
+    ("avance", "avance del plan y agentes por rama"),
+    ("ramas", "ramas de git"),
+    ("global", "uso del mes entre proyectos"),
+    ("sistema", "CPU, RAM y cola de operaciones"),
+    ("perfil", "perfil de rendimiento (ECO, BALANCED…)"),
+    ("contexto", "qué entró al último handoff"),
+    ("skills", "skills compartidas"),
+    ("mcp", "servidores MCP compartidos"),
+    ("stats", "uso de tokens y contexto"),
+    ("salir", "cierra Symphony"),
+];
+
+/// Nombres de antes (en inglés) que siguen funcionando con `/`, sin salir en el desplegable.
+const COMMAND_ALIASES: [&str; 17] = [
+    "agent", "new", "providers", "context", "ctx", "tasks", "task", "milestone", "plan",
+    "branches", "status", "system", "sys", "profile", "performance", "usage", "quit",
+];
+
+/// Comandos que necesitan algo después: Enter en el desplegable solo los completa.
+const COMMANDS_WITH_ARGS: [&str; 3] = ["spawn", "orchester", "agente"];
 
 /// A qué responde una llamada IPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -627,6 +668,10 @@ pub struct App {
     pub skill_sel: usize,
     /// Lo escrito cuando se cerró el desplegable con Esc: mientras no cambie, no se reabre.
     pub skill_dismissed: Option<String>,
+    /// Archivos del proyecto (`git ls-files`) para completar `@`.
+    pub files: Vec<String>,
+    /// Agente resaltado en la barra lateral del chat.
+    pub side_sel: usize,
     pub recovery: Vec<Value>,
     /// 20: `context.inspect` del agente abierto (o del chat).
     pub ctx_overview: Option<Value>,
@@ -689,8 +734,6 @@ pub struct App {
     pub mouse: bool,
     /// Tope de `chat_scroll` con el tamaño actual (lo fija el render; `ui::chat`).
     pub chat_max: std::cell::Cell<u16>,
-    /// Barra de comandos abierta (`:`), con lo escrito.
-    pub command: Option<String>,
     pub notice: Option<Notice>,
     /// Cuándo se puso `notice` (ms), para que caduque solo.
     notice_at: i64,
@@ -748,6 +791,8 @@ impl App {
             skills: std::collections::HashMap::new(),
             skill_sel: 0,
             skill_dismissed: None,
+            files: Vec::new(),
+            side_sel: 0,
             recovery: Vec::new(),
             ctx_overview: None,
             ctx_object: None,
@@ -792,7 +837,6 @@ impl App {
             orchester: None,
             mouse: true,
             chat_max: std::cell::Cell::new(u16::MAX),
-            command: None,
             notice: None,
             now_ms: 0,
             connected: true,
@@ -860,24 +904,8 @@ impl App {
             .count()
     }
 
-    /// Agentes vivos primero; completados y cancelados al final (FLOW §5).
-    pub fn active_agents(&self) -> Vec<&Value> {
-        self.agents.iter().filter(|a| !is_finished(a)).collect()
-    }
-
-    pub fn finished_agents(&self) -> Vec<&Value> {
-        self.agents.iter().filter(|a| is_finished(a)).collect()
-    }
-
-    fn home_order(&self) -> Vec<&Value> {
-        let mut all = self.active_agents();
-        all.extend(self.finished_agents());
-        all
-    }
-
     fn list_len(&self) -> usize {
         match self.screen {
-            Screen::Home => self.agents.len(),
             Screen::ProviderSetup | Screen::Providers => self.providers.len(),
             Screen::ModelPicker => self.profiles.len() + self.models.len(),
             Screen::Recovery => self.recovery.len(),
@@ -1014,12 +1042,6 @@ impl App {
     fn refresh(&self) -> Vec<Call> {
         let mut calls = Vec::new();
         match self.screen {
-            Screen::Home => {
-                calls.extend(self.agents_call());
-                calls.push(Self::providers_call());
-                calls.push(self.recovery_call());
-                calls.push(call(Req::System, "system.get", json!({})));
-            }
             Screen::Providers | Screen::ProviderSetup => calls.push(Self::providers_call()),
             Screen::Recovery => {
                 calls.push(self.recovery_call());
@@ -1118,6 +1140,9 @@ impl App {
                 }
             }
             Screen::Chat => {
+                // La barra lateral muestra los agentes vivos y la RAM.
+                calls.extend(self.agents_call());
+                calls.push(call(Req::System, "system.get", json!({})));
                 if self.chat.is_none() {
                     calls.push(call(
                         Req::ChatGet,
@@ -1662,9 +1687,6 @@ impl App {
             self.quit = true;
             return Vec::new();
         }
-        if self.command.is_some() {
-            return self.command_key(key);
-        }
         // Una tecla nueva reemplaza el aviso anterior.
         self.notice = None;
         // «Ctrl+G otra vez integra» solo vale dentro del chat y sin otra tecla en medio.
@@ -1696,7 +1718,6 @@ impl App {
             Screen::FirstRun => self.first_run_key(key),
             Screen::ProviderSetup | Screen::Providers => self.providers_key(key),
             Screen::Chat => self.chat_key(key),
-            Screen::Home => self.home_key(key),
             Screen::NewAgent => self.new_agent_key(key),
             Screen::ModelPicker => self.picker_key(key),
             Screen::ExplainRoute => self.explain_key(key),
@@ -1765,7 +1786,7 @@ impl App {
             key.code,
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?')
         ) {
-            self.screen = self.help_from.take().unwrap_or(Screen::Home);
+            self.screen = self.help_from.take().unwrap_or(Screen::Chat);
         }
         Vec::new()
     }
@@ -1832,7 +1853,7 @@ impl App {
                 let next = self.after_setup;
                 self.go(next)
             }
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             _ => Vec::new(),
         }
     }
@@ -1861,31 +1882,138 @@ impl App {
         }
     }
 
-    /// Skills que coinciden con lo que se está escribiendo (`/fl…`, `$de…`), primero las que
-    /// empiezan igual. Vacío si no se escribe una invocación, si ya hay un espacio (ya se
-    /// eligió) o si se cerró el desplegable con Esc.
-    pub fn skill_matches(&self) -> Vec<&Value> {
+    /// Lo que ofrece el desplegable para lo que se está escribiendo, con su título:
+    /// - `/…` al inicio: comandos de Symphony y, con Claude, sus skills.
+    /// - `/agente …`: los agentes vivos por nombre.
+    /// - `$…` al inicio con Codex: sus skills.
+    /// - una palabra que empieza con `@`: archivos del proyecto.
+    ///
+    /// Vacío si no hay nada que completar o si se cerró con Esc (hasta que cambie lo escrito).
+    pub fn completions(&self) -> (String, Vec<Completion>) {
         let input = self.chat_input.as_str();
-        let Some(prefix) = self.skill_prefix() else {
-            return Vec::new();
-        };
-        let Some(token) = input.strip_prefix(prefix) else {
-            return Vec::new();
-        };
-        if token.contains(char::is_whitespace) || self.skill_dismissed.as_deref() == Some(input) {
-            return Vec::new();
+        if self.skill_dismissed.as_deref() == Some(input) || input.ends_with(char::is_whitespace) {
+            return (String::new(), Vec::new());
         }
-        let token = token.to_lowercase();
-        let Some(catalog) = self.chat_provider().and_then(|p| self.skills.get(p)) else {
-            return Vec::new();
+        let token = input.rsplit(char::is_whitespace).next().unwrap_or("");
+        let first_word = !input.contains(char::is_whitespace);
+        let ranked = |mut v: Vec<Completion>, needle: &str| {
+            let needle = needle.to_lowercase();
+            v.retain(|c| c.label.to_lowercase().contains(&needle));
+            v.sort_by_key(|c| !c.label.to_lowercase().starts_with(&needle));
+            v
         };
-        let name = |s: &Value| s["name"].as_str().unwrap_or("").to_lowercase();
-        let mut found: Vec<&Value> = catalog
+        let skills = |provider: &str, prefix: char| -> Vec<Completion> {
+            self.skills
+                .get(provider)
+                .map(|list| {
+                    list.iter()
+                        .map(|s| {
+                            let name = s["name"].as_str().unwrap_or("").to_string();
+                            Completion {
+                                insert: format!("{prefix}{name}"),
+                                label: name,
+                                desc: s["description"].as_str().unwrap_or("").to_string(),
+                                command: false,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if let Some(name) = token.strip_prefix('@') {
+            let files: Vec<Completion> = self
+                .files
+                .iter()
+                .filter(|f| f.to_lowercase().contains(&name.to_lowercase()))
+                .take(200)
+                .map(|f| Completion {
+                    insert: format!("@{f}"),
+                    label: f.clone(),
+                    desc: String::new(),
+                    command: false,
+                })
+                .collect();
+            // Primero los que empiezan igual en el nombre del archivo, luego por ruta corta.
+            let mut files = ranked(files, name);
+            let base = |c: &Completion| {
+                let b = c.label.rsplit('/').next().unwrap_or("").to_lowercase();
+                !b.starts_with(&name.to_lowercase())
+            };
+            files.sort_by_key(|c| (base(c), c.label.len()));
+            return ("Archivos del proyecto".into(), files);
+        }
+        if let Some(rest) = input
+            .strip_prefix("/agente ")
+            .or_else(|| input.strip_prefix("/agent "))
+            && !rest.contains(char::is_whitespace)
+        {
+            let agents: Vec<Completion> = self
+                .live_agents()
+                .into_iter()
+                .map(|a| Completion {
+                    insert: format!(
+                        "{} {}",
+                        input.split_whitespace().next().unwrap_or("/agente"),
+                        a["name"].as_str().unwrap_or("")
+                    ),
+                    label: a["name"].as_str().unwrap_or("").to_string(),
+                    desc: a["task_title"].as_str().unwrap_or("").to_string(),
+                    command: true,
+                })
+                .collect();
+            return ("Agentes".into(), ranked(agents, rest));
+        }
+        if !first_word {
+            return (String::new(), Vec::new());
+        }
+        if let Some(word) = input.strip_prefix('/') {
+            let mut all: Vec<Completion> = CHAT_COMMANDS
+                .iter()
+                .map(|(name, desc)| Completion {
+                    insert: format!("/{name}"),
+                    label: (*name).to_string(),
+                    desc: (*desc).to_string(),
+                    command: true,
+                })
+                .collect();
+            if self.skill_prefix() == Some('/') {
+                all.extend(skills("anthropic", '/'));
+            }
+            let title = if self.skill_prefix() == Some('/') {
+                "Comandos de Symphony y skills de Claude"
+            } else {
+                "Comandos de Symphony"
+            };
+            return (title.into(), ranked(all, word));
+        }
+        if let Some(word) = input.strip_prefix('$')
+            && self.skill_prefix() == Some('$')
+        {
+            return ("Skills de Codex".into(), ranked(skills("openai", '$'), word));
+        }
+        (String::new(), Vec::new())
+    }
+
+    /// Agentes vivos del proyecto (sin el chat), para la barra lateral y `/agente`.
+    pub fn live_agents(&self) -> Vec<&Value> {
+        self.agents
             .iter()
-            .filter(|s| name(s).contains(&token))
-            .collect();
-        found.sort_by_key(|s| !name(s).starts_with(&token));
-        found
+            .filter(|a| !is_finished(a) && a["task_code"] != "CHAT")
+            .collect()
+    }
+
+    /// Cambia la palabra que se escribe por la opción elegida, con un espacio detrás.
+    fn complete_with(&mut self, c: &Completion) {
+        let keep = self
+            .chat_input
+            .rfind(char::is_whitespace)
+            .map_or(0, |i| i + 1);
+        // `/agente x` reemplaza la línea entera; el resto, solo la última palabra.
+        let start = if c.insert.contains(' ') { 0 } else { keep };
+        self.chat_input.truncate(start);
+        self.chat_input.push_str(&c.insert);
+        self.chat_input.push(' ');
+        self.skill_sel = 0;
     }
 
     /// Lo último que dijo el agente en el chat (para copiarlo).
@@ -1937,6 +2065,33 @@ impl App {
                     return call.into_iter().collect();
                 }
             }
+            // Barra lateral: Ctrl+↑/↓ elige un agente y Ctrl+O lo abre.
+            let live = self.live_agents().len();
+            match key.code {
+                KeyCode::Up => {
+                    self.side_sel = self.side_sel.min(live.saturating_sub(1)).saturating_sub(1);
+                    return Vec::new();
+                }
+                KeyCode::Down => {
+                    self.side_sel = (self.side_sel + 1).min(live.saturating_sub(1));
+                    return Vec::new();
+                }
+                KeyCode::Char('o') => {
+                    let id = self
+                        .live_agents()
+                        .get(self.side_sel)
+                        .and_then(|a| a["agent_id"].as_str())
+                        .map(str::to_string);
+                    return match id {
+                        Some(id) => self.open_agent(id),
+                        None => {
+                            self.info("No hay agentes trabajando.");
+                            Vec::new()
+                        }
+                    };
+                }
+                _ => {}
+            }
             if key.code == KeyCode::Char('r') {
                 return vec![call(
                     Req::ChatMergeReview,
@@ -1960,15 +2115,10 @@ impl App {
             }
             return Vec::new();
         }
-        let matches = self.skill_matches();
+        let (_, matches) = self.completions();
         if !matches.is_empty() {
-            let (last, name) = (
-                matches.len() - 1,
-                matches[self.skill_sel.min(matches.len() - 1)]["name"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string(),
-            );
+            let last = matches.len() - 1;
+            let chosen = matches[self.skill_sel.min(last)].clone();
             match key.code {
                 KeyCode::Up => {
                     self.skill_sel = self.skill_sel.min(last).saturating_sub(1);
@@ -1978,10 +2128,18 @@ impl App {
                     self.skill_sel = (self.skill_sel + 1).min(last);
                     return Vec::new();
                 }
-                KeyCode::Right => {
-                    let prefix = self.skill_prefix().unwrap_or('/');
-                    self.chat_input = format!("{prefix}{name} ");
-                    self.skill_sel = 0;
+                KeyCode::Right | KeyCode::Tab => {
+                    self.complete_with(&chosen);
+                    return Vec::new();
+                }
+                KeyCode::Enter => {
+                    // Enter elige; si es un comando de Symphony sin argumentos, además lo corre.
+                    self.complete_with(&chosen);
+                    let line = self.chat_input.trim().to_string();
+                    let needs_args = COMMANDS_WITH_ARGS.contains(&line.trim_start_matches('/'));
+                    if chosen.command && !needs_args {
+                        return self.chat_send();
+                    }
                     return Vec::new();
                 }
                 KeyCode::Esc => {
@@ -2000,7 +2158,8 @@ impl App {
                     "Modo selección: selecciona y copia con el ratón; la rueda no desplaza (F2 para volver)."
                 });
             }
-            KeyCode::Esc => return self.go(Screen::Home),
+            // Ya no hay pantalla de inicio: Esc solo borra lo escrito.
+            KeyCode::Esc => self.chat_input.clear(),
             KeyCode::Enter => return self.chat_send(),
             KeyCode::Tab | KeyCode::BackTab => {
                 let models = self.available_models();
@@ -2042,6 +2201,14 @@ impl App {
         }
         if let Some(task) = crate::orchester::parse_command(&text) {
             return self.orchester_start(task.to_string());
+        }
+        // `/comando …` de Symphony se corre aquí; cualquier otro `/…` (una skill) va al modelo.
+        if let Some(line) = text.strip_prefix('/') {
+            let cmd = line.split_whitespace().next().unwrap_or("");
+            if CHAT_COMMANDS.iter().any(|(name, _)| *name == cmd) || COMMAND_ALIASES.contains(&cmd) {
+                self.chat_input.clear();
+                return self.run_command(line);
+            }
         }
         let model = self.chat_model.clone();
         let next = match &self.chat {
@@ -2132,67 +2299,13 @@ impl App {
         }
     }
 
-    fn home_key(&mut self, key: KeyEvent) -> Vec<Call> {
-        if self.move_selection(key.code) {
-            return Vec::new();
-        }
-        match key.code {
-            KeyCode::Enter => match self.home_order().get(self.selected) {
-                Some(a) => {
-                    let id = a["agent_id"].as_str().unwrap_or_default().to_string();
-                    self.open_agent(id)
-                }
-                None => self.new_agent(),
-            },
-            KeyCode::Char('n') => self.new_agent(),
-            KeyCode::Esc => self.go(Screen::Chat),
-            KeyCode::Char('p') => self.go(Screen::Providers),
-            KeyCode::Char('r') => self.go(Screen::Recovery),
-            KeyCode::Char('t') => self.go(Screen::Tasks),
-            KeyCode::Char('m') => self.go(Screen::Milestones),
-            KeyCode::Char('s') => self.go(Screen::System),
-            KeyCode::Char('a') => self.go(Screen::Plan),
-            KeyCode::Char('b') => self.go(Screen::Branches),
-            KeyCode::Char('g') => self.go(Screen::GlobalStatus),
-            KeyCode::Char(':') | KeyCode::Char('/') => {
-                self.command = Some(String::new());
-                Vec::new()
-            }
-            KeyCode::Char('q') => {
-                self.quit = true;
-                Vec::new()
-            }
-            _ => Vec::new(),
-        }
-    }
-
     fn new_agent(&mut self) -> Vec<Call> {
         self.screen = Screen::NewAgent;
         Vec::new()
     }
 
-    fn command_key(&mut self, key: KeyEvent) -> Vec<Call> {
-        let Some(text) = &mut self.command else {
-            return Vec::new();
-        };
-        match key.code {
-            KeyCode::Esc => self.command = None,
-            KeyCode::Backspace => {
-                text.pop();
-            }
-            KeyCode::Char(c) => text.push(c),
-            KeyCode::Enter => {
-                let line = text.trim().trim_start_matches(['/', ':']).to_string();
-                self.command = None;
-                return self.run_command(&line);
-            }
-            _ => {}
-        }
-        Vec::new()
-    }
-
-    /// Barra de comandos de Home: `spawn [proveedor/modelo] <tarea>`, `agent <n>`,
-    /// `new`, `providers`, `recovery`, `quit`.
+    /// Comandos `/…` del chat (`CHAT_COMMANDS` y sus alias en inglés): `spawn [modelo] <tarea>`,
+    /// `agente <nombre>`, `proveedores`, `recovery`, `salir`…
     fn run_command(&mut self, line: &str) -> Vec<Call> {
         let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
         let rest = rest.trim();
@@ -2214,45 +2327,45 @@ impl App {
                 self.create()
             }
             "explain-route" | "explain" => self.open_explain(),
-            "agent" | "a" => {
+            "agent" | "agente" | "a" => {
                 let n = rest.trim_start_matches('#');
                 match self
                     .agents
                     .iter()
-                    .find(|a| n.parse().ok() == a["number"].as_i64())
+                    .find(|a| a["name"] == n || n.parse().ok() == a["number"].as_i64())
                 {
                     Some(a) => {
                         let id = a["agent_id"].as_str().unwrap_or_default().to_string();
                         self.open_agent(id)
                     }
                     None => {
-                        self.error(format!("No hay un agente #{n}."));
+                        self.error(format!("No hay un agente «{n}»."));
                         Vec::new()
                     }
                 }
             }
-            "new" | "spawn" => self.new_agent(),
-            "providers" => self.go(Screen::Providers),
+            "new" | "nuevo" | "spawn" => self.new_agent(),
+            "providers" | "proveedores" => self.go(Screen::Providers),
             "recovery" => self.go(Screen::Recovery),
-            "context" | "ctx" => self.open_context(),
+            "context" | "contexto" | "ctx" => self.open_context(),
             "skills" => self.go(Screen::SharedSkills),
             "mcp" => self.go(Screen::SharedMcp),
             "stats" | "usage" => self.go(Screen::Stats),
             "avance" | "plan" => self.go(Screen::Plan),
             "branches" | "ramas" => self.go(Screen::Branches),
             "global" | "status" => self.go(Screen::GlobalStatus),
-            "tasks" | "task" => self.go(Screen::Tasks),
+            "tasks" | "tareas" | "task" => self.go(Screen::Tasks),
             "milestones" | "milestone" => self.go(Screen::Milestones),
-            "system" | "sys" => self.go(Screen::System),
-            "profile" | "performance" => self.open_perf(),
-            "quit" | "q" => {
+            "system" | "sistema" | "sys" => self.go(Screen::System),
+            "profile" | "perfil" | "performance" => self.open_perf(),
+            "quit" | "salir" | "q" => {
                 self.quit = true;
                 Vec::new()
             }
             "" => Vec::new(),
             other => {
                 self.error(format!(
-                    "Comando desconocido `{other}`. Usa: spawn [modelo] <tarea> · agent <n> · new · providers · recovery · tasks · milestones · avance · branches · global · system · profile · context · skills · mcp · stats · quit"
+                    "Comando desconocido `{other}`. Usa: spawn [modelo] <tarea> · agente <nombre> · nuevo · proveedores · recovery · tasks · milestones · avance · branches · global · system · profile · context · skills · mcp · stats · quit"
                 ));
                 Vec::new()
             }
@@ -2288,7 +2401,7 @@ impl App {
     fn new_agent_key(&mut self, key: KeyEvent) -> Vec<Call> {
         let f = &mut self.new_agent;
         match key.code {
-            KeyCode::Esc => return self.go(Screen::Home),
+            KeyCode::Esc => return self.go(Screen::Chat),
             KeyCode::Up | KeyCode::BackTab => f.field = cycle(f.field, 5, false),
             KeyCode::Down | KeyCode::Tab => f.field = cycle(f.field, 5, true),
             KeyCode::Left | KeyCode::Right => {
@@ -2424,7 +2537,7 @@ impl App {
 
     fn agent_key(&mut self, key: KeyEvent) -> Vec<Call> {
         let Some(a) = &mut self.agent else {
-            return self.go(Screen::Home);
+            return self.go(Screen::Chat);
         };
         if a.typing {
             match key.code {
@@ -2479,7 +2592,7 @@ impl App {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.agent = None;
-                return self.go(Screen::Home);
+                return self.go(Screen::Chat);
             }
             KeyCode::Right | KeyCode::Tab => {
                 let next = Tab::ALL[cycle(a.tab.index(), Tab::ALL.len(), true)];
@@ -2692,7 +2805,7 @@ impl App {
                 )]
             }
             KeyCode::Char('r') => self.refresh(),
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             _ => Vec::new(),
         }
     }
@@ -2744,7 +2857,7 @@ impl App {
             },
             KeyCode::Char('m') => self.go(Screen::Milestones),
             KeyCode::Char('r') => self.refresh(),
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             _ => Vec::new(),
         }
     }
@@ -2827,7 +2940,7 @@ impl App {
             KeyCode::Char('c') => decide("request_changes"),
             KeyCode::Char('h') => decide("hold"),
             KeyCode::Char('r') => self.refresh(),
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             _ => Vec::new(),
         }
     }
@@ -2849,7 +2962,7 @@ impl App {
                 }
             }
             KeyCode::Char('r') => self.refresh(),
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             _ => Vec::new(),
         }
     }
@@ -2863,7 +2976,7 @@ impl App {
         }
         let pending = self.branch_pending.take();
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             KeyCode::Enter => {
                 let Some((name, current)) = self.branches.get(self.selected).map(|b| {
                     (
@@ -2923,7 +3036,7 @@ impl App {
     fn global_key(&mut self, key: KeyEvent) -> Vec<Call> {
         match key.code {
             KeyCode::Char('r') => self.refresh(),
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             _ => Vec::new(),
         }
     }
@@ -2933,7 +3046,7 @@ impl App {
         match key.code {
             KeyCode::Char('r') => self.refresh(),
             KeyCode::Char('p') => self.open_perf(),
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             _ => Vec::new(),
         }
     }
@@ -3133,7 +3246,7 @@ impl App {
     fn stats_key(&mut self, key: KeyEvent) -> Vec<Call> {
         match key.code {
             KeyCode::Char('r') => self.refresh(),
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             _ => Vec::new(),
         }
     }
@@ -3164,7 +3277,7 @@ impl App {
                 Some(id) => self.open_agent(id.to_string()),
                 None => Vec::new(),
             },
-            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Home),
+            KeyCode::Esc | KeyCode::Char('q') => self.go(Screen::Chat),
             _ => Vec::new(),
         }
     }

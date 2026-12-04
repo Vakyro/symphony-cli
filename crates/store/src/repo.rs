@@ -442,6 +442,87 @@ pub fn live_agents(conn: &Connection, project: ProjectId) -> Result<Vec<Agent>, 
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Tablas que sobreviven al olvido de un agente: su fila (archivada), sus runs y lo que pesa en
+/// cuotas y salud (`usage_records`, `provider_failures`) y los hechos del proyecto que aportó.
+const FORGET_KEEP: [&str; 5] = [
+    "agents",
+    "agent_runs",
+    "usage_records",
+    "provider_failures",
+    "project_facts",
+];
+
+/// Agente terminado y efímero: borra su memoria (mensajes, eventos, herramientas, checkpoints,
+/// handoffs, contexto, revisiones…) siguiendo las claves foráneas, y lo archiva para que deje
+/// de listarse. Conserva lo de [`FORGET_KEEP`]; su rama de git no se toca. Va en una transacción
+/// del writer: si algo falla, no se borra nada.
+pub fn forget_agent(conn: &Connection, agent: AgentId, now: i64) -> Result<(), RepoError> {
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut fks = Vec::new(); // (hija, columna, padre, columna del padre)
+    for t in &tables {
+        for (from, parent, to) in crate::split::foreign_keys(conn, t)? {
+            fks.push((t.clone(), from, parent, to));
+        }
+    }
+    purge_children(conn, &fks, &["agents"], "\"id\" = ?1", &agent.to_string())?;
+    conn.execute(
+        "UPDATE agents SET archived_at = ?2 WHERE id = ?1",
+        params![agent.to_string(), now],
+    )?;
+    Ok(())
+}
+
+/// Borra (o desengancha, si es de [`FORGET_KEEP`]) cada fila que apunta a las filas de `parent`
+/// que cumplen `filter` (con `?1` = `arg`), primero sus propias hijas. Los ids de cada nivel se
+/// materializan en un arreglo JSON: con subconsultas anidadas tardaba ~30 s por agente.
+/// `path` (de la raíz a `parent`) corta los ciclos (`agent_runs` ↔ `checkpoints`).
+fn purge_children(
+    conn: &Connection,
+    fks: &[(String, String, String, String)],
+    path: &[&str],
+    filter: &str,
+    arg: &str,
+) -> Result<(), RepoError> {
+    let parent = path[path.len() - 1];
+    if path.len() > 1 && FORGET_KEEP.contains(&parent) {
+        return Ok(()); // sus filas no se borran: lo que apunta a ellas puede quedarse
+    }
+    for (child, col, _, to) in fks.iter().filter(|f| f.2 == parent) {
+        let ids: String = conn.query_row(
+            &format!("SELECT json_group_array(\"{to}\") FROM \"{parent}\" WHERE {filter}"),
+            [arg],
+            |r| r.get(0),
+        )?;
+        if ids == "[]" {
+            continue;
+        }
+        let rows = format!("\"{col}\" IN (SELECT value FROM json_each(?1))");
+        if path.contains(&child.as_str()) {
+            // Autorreferencia (`parent_process_id`) o ciclo: se desengancha; la fila se borra
+            // en su propio nivel.
+            if child == parent {
+                conn.execute(&format!("UPDATE \"{child}\" SET \"{col}\" = NULL WHERE {rows}"), [&ids])?;
+            }
+            continue;
+        }
+        let deeper: Vec<&str> = path.iter().copied().chain([child.as_str()]).collect();
+        purge_children(conn, fks, &deeper, &rows, &ids)?;
+        let sql = if FORGET_KEEP.contains(&child.as_str()) {
+            if parent == "agents" {
+                continue; // runs, uso y hechos siguen apuntando al agente archivado
+            }
+            format!("UPDATE \"{child}\" SET \"{col}\" = NULL WHERE {rows}")
+        } else {
+            format!("DELETE FROM \"{child}\" WHERE {rows}")
+        };
+        conn.execute(&sql, [&ids])?;
+    }
+    Ok(())
+}
+
 /// Cambia el estado validando la transición (`core`) y la razón obligatoria. Devuelve el estado anterior.
 pub fn set_agent_state(
     conn: &Connection,
@@ -1750,8 +1831,11 @@ pub fn find_agent_by_ident(
     if let Ok(id) = AgentId::from_str(clean) {
         return get_agent(conn, id);
     }
-    let num_str = clean
-        .strip_prefix('#')
+    // Por nombre (`allegro`): es el número disfrazado.
+    let by_name = symphony_core::agent_number(clean).map(|n| n.to_string());
+    let num_str = by_name
+        .as_deref()
+        .or_else(|| clean.strip_prefix('#'))
         .or_else(|| clean.strip_prefix("agent-"))
         .or_else(|| clean.strip_prefix("agent_"))
         .unwrap_or(clean);

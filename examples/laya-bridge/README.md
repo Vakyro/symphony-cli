@@ -26,11 +26,17 @@ al iniciar y lo detiene al apagarse; si el puerto ya responde no lanza otro. Usa
 [decision]
 backend = "http"
 url = "http://127.0.0.1:8080/decision"
-timeout_ms = 3000   # en CPU una inferencia tarda más que los 1000 ms por defecto
+timeout_ms = 30000  # la primera petición tras un rato carga el modelo (~15 s en CPU)
 autostart = true    # opcional: que Symphony lo arranque solo
 ```
 
 Si el puente no corre, falla o tarda más que `timeout_ms`, Symphony cae al router determinista.
+
+## Memoria
+
+El puente ocupa unos 15 MB. El modelo (~1,6 GB) vive en un subproceso que se lanza con la primera
+petición y se mata tras 5 minutos sin uso (`LAYA_IDLE_SECS`). Una vez descargado, se carga sin
+consultar a HuggingFace (`HF_HUB_OFFLINE=1`).
 
 ## Qué traduce
 

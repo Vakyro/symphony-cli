@@ -2409,6 +2409,7 @@ impl Runtime {
             "agent": {
                 "id": agent.id.to_string(),
                 "number": agent.number,
+                "name": symphony_core::agent_name(agent.number),
                 "project_id": agent.project_id.to_string(),
                 "session_id": agent.session_id.to_string(),
                 "state": agent.state.as_str(),

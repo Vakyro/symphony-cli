@@ -14,6 +14,9 @@ import argparse
 import json
 import math
 import os
+import queue
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -149,17 +152,111 @@ def load_router():
     return router
 
 
+def serve_worker():
+    """Proceso que carga el modelo: una petición JSON por línea de stdin, una respuesta por línea."""
+    out, sys.stdout = sys.stdout, sys.stderr  # laya imprime avisos: no ensucian el protocolo
+    router = load_router()
+    print(json.dumps({"ready": True}), file=out, flush=True)
+    for line in sys.stdin:  # stdin cerrado = el puente murió: el modelo se va con él
+        try:
+            req = json.loads(line)
+            reply = {"result": router.predict(req["state"], req["questions"], model=MODEL)}
+        except Exception as e:  # noqa: BLE001
+            reply = {"error": str(e)}
+        print(json.dumps(reply, default=float), file=out, flush=True)
+
+
+class Worker:
+    """El modelo (~1,6 GB) vive en un subproceso que se lanza al primer uso y se mata tras
+    `idle` segundos sin peticiones: en reposo el puente ocupa unos 15 MB."""
+
+    def __init__(self, idle=300.0, load_timeout=90.0, command=None, offline=True):
+        self.idle, self.load_timeout, self.offline = idle, load_timeout, offline
+        self.command = command or [sys.executable, os.path.abspath(__file__), "--worker"]
+        self.lock = threading.Lock()
+        self.proc, self.lines, self.last = None, None, 0.0
+
+    def _spawn(self):
+        env = dict(os.environ)
+        if self.offline:  # sin consultar a HuggingFace en cada arranque (tardaba minutos)
+            env.setdefault("HF_HUB_OFFLINE", "1")
+        flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+        self.proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     env=env, encoding="utf-8", creationflags=flags)
+        self.lines = queue.Queue()
+
+        def read(proc, lines):
+            for line in proc.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=read, args=(self.proc, self.lines), daemon=True).start()
+
+    def _next(self):
+        line = self.lines.get(timeout=self.load_timeout)
+        if line is None:
+            raise RuntimeError("el proceso del modelo terminó")
+        return json.loads(line)
+
+    def stop(self):
+        if self.proc:
+            self.proc.kill()
+            self.proc.wait()
+            self.proc = None
+
+    def predict(self, state, questions, model=None):
+        with self.lock:
+            try:
+                if not self.proc or self.proc.poll() is not None:
+                    self._spawn()
+                    try:
+                        self._next()
+                    except RuntimeError:
+                        if not self.offline:
+                            raise
+                        self.offline = False  # aún no está descargado: se baja una vez
+                        self._spawn()
+                        self._next()
+                self.proc.stdin.write(json.dumps({"state": state, "questions": questions}) + "\n")
+                self.proc.stdin.flush()
+                reply = self._next()
+            except Exception:
+                self.stop()
+                raise
+            self.last = time.monotonic()
+        if "error" in reply:
+            raise RuntimeError(reply["error"])
+        return reply["result"]
+
+    def reap(self):
+        """Mata el modelo si lleva `idle` segundos sin usarse."""
+        with self.lock:
+            if self.proc and time.monotonic() - self.last >= self.idle:
+                self.stop()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=8080)
-    port = ap.parse_args().port
-    router = load_router()
-    t0 = time.perf_counter()  # calentamiento: la primera inferencia es la lenta
-    decide(router, {"state": "hola", "questions": [{"type": "noul", "prompt": "¿Es un saludo?"}]},
-           threading.Lock())
-    print(f"Laya listo (calentamiento {time.perf_counter() - t0:.2f} s). "
-          f"Symphony: backend = \"http\", url = \"http://127.0.0.1:{port}{PATH}\"", flush=True)
-    create_server(router, port).serve_forever()
+    ap.add_argument("--worker", action="store_true", help="uso interno: el proceso del modelo")
+    args = ap.parse_args()
+    if args.worker:
+        return serve_worker()
+    worker = Worker(idle=float(os.environ.get("LAYA_IDLE_SECS", "300")))
+    server = create_server(worker, args.port)  # primero el puerto: si está ocupado, falla ya
+
+    def reaper():
+        while True:
+            time.sleep(15)
+            worker.reap()
+
+    threading.Thread(target=reaper, daemon=True).start()
+    print(f"Puente de Laya listo (el modelo se carga al primer uso). "
+          f"Symphony: backend = \"http\", url = \"http://127.0.0.1:{args.port}{PATH}\"", flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        worker.stop()
 
 
 if __name__ == "__main__":

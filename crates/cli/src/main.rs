@@ -689,8 +689,16 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
         }
         Some(Cmd::Stop { agent }) => {
             let mut conn = client::connect_or_start(home).await?;
+            // La rama se lee antes: al detenerse el agente se retira (worktree y memoria fuera).
+            let branch = client::call(&mut conn, "agent.inspect", json!({ "agent": agent }))
+                .await
+                .ok()
+                .and_then(|r| r["worktree"]["branch"].as_str().map(str::to_string));
             let _ = client::call(&mut conn, "agent.stop", json!({ "agent": agent })).await?;
             println!("agente {agent} detenido");
+            if let Some(b) = branch {
+                println!("  su trabajo queda en la rama {b} (git merge {b}); resumen en .symphony/SYMPHONY.md");
+            }
         }
         Some(Cmd::Kill { agent }) => {
             let mut conn = client::connect_or_start(home).await?;
@@ -1068,7 +1076,7 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
 }
 
 fn print_spawn(res: &Value) {
-    println!("agente #{} creado", res["number"]);
+    println!("agente {} creado", res["name"].as_str().unwrap_or(""));
     println!("  tarea:    {}", res["task_code"].as_str().unwrap_or(""));
     println!("  worktree: {}", res["worktree"].as_str().unwrap_or(""));
     println!("  rama:     {}", res["branch"].as_str().unwrap_or(""));
@@ -1090,15 +1098,15 @@ fn print_agents(res: &Value) {
         println!("No hay agentes activos.");
         return;
     }
-    println!("{:<4} {:<15} {:<20} TAREA", "#", "ESTADO", "MODELO");
+    println!("{:<16} {:<15} {:<20} TAREA", "AGENTE", "ESTADO", "MODELO");
     for a in rows {
-        let num = a["number"].as_i64().unwrap_or(0);
+        let name = a["name"].as_str().unwrap_or("—");
         let state = a["state"].as_str().unwrap_or("—");
         let model = a["model_id"].as_str().unwrap_or("—");
         let task = a["task_title"].as_str().unwrap_or("—");
         println!(
-            "{:<4} {:<15} {:<20} {}",
-            format!("#{num}"),
+            "{:<16} {:<15} {:<20} {}",
+            name,
             state,
             model,
             task
@@ -1113,8 +1121,8 @@ fn print_inspect(res: &Value) {
     let r = &res["current_run"];
     let c = &res["latest_checkpoint"];
     println!(
-        "AGENTE #{}: {}",
-        a["number"],
+        "AGENTE {}: {}",
+        a["name"].as_str().unwrap_or(""),
         a["id"].as_str().unwrap_or("")
     );
     let reason = a["state_reason"]

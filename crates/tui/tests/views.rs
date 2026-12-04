@@ -94,14 +94,14 @@ fn agents() -> Value {
     json!({ "agents": [
         { "agent_id": "01AGENT1", "number": 1, "state": "RUNNING", "state_reason": null,
           "task_code": "T-1", "task_title": "Supabase authentication", "provider_id": "anthropic", "model_id": "claude/sonnet",
-          "branch": "symphony/8e4f/agent-001" },
+          "name": "allegro", "branch": "symphony/allegro" },
         { "agent_id": "01AGENT2", "number": 2, "state": "WAITING_PROVIDER",
           "state_reason": "Codex agotó su cuota y el failover está desactivado.",
           "task_code": "T-2", "task_title": "Responsive modals", "provider_id": null, "model_id": null,
-          "branch": "symphony/9a2c/agent-002" },
+          "name": "adagio", "branch": "symphony/adagio" },
         { "agent_id": "01AGENT3", "number": 3, "state": "COMPLETED", "state_reason": null,
           "task_code": "T-3", "task_title": "Integration tests", "provider_id": null, "model_id": null,
-          "branch": "symphony/1bd1/agent-003" },
+          "name": "andante", "branch": "symphony/andante" },
     ]})
 }
 
@@ -162,7 +162,8 @@ fn inspect() -> Value {
     })
 }
 
-/// Home de un proyecto configurado, con agentes y un problema abierto.
+/// Chat de un proyecto configurado con agentes (la pantalla Home ya no existe: los agentes
+/// viven en la barra lateral y lo demás se abre con `/`).
 fn home_app() -> App {
     let mut app = App::new("/work/arete-mobile");
     app.now_ms = NOW;
@@ -173,10 +174,7 @@ fn home_app() -> App {
     ok(&mut app, Req::Agents, agents());
     ok(&mut app, Req::Recovery, json!({ "items": [] }));
     ok(&mut app, Req::Providers, providers());
-    // El inicio es el Chat (P07.5.S7); Esc lleva a agentes y tareas.
     assert_eq!(app.screen, Screen::Chat);
-    press(&mut app, KeyCode::Esc);
-    assert_eq!(app.screen, Screen::Home);
     ok(&mut app, Req::Agents, agents());
     ok(&mut app, Req::Providers, providers());
     ok(&mut app, Req::Recovery, json!({ "items": [] }));
@@ -187,7 +185,7 @@ fn home_app() -> App {
 
 fn agent_app(tab: Tab) -> App {
     let mut app = home_app();
-    let calls = press(&mut app, KeyCode::Enter);
+    let calls = app.update(Msg::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
     assert_eq!(methods(&calls), ["agent.inspect"]);
     ok(&mut app, Req::Inspect, inspect());
     let a = app.agent.as_mut().unwrap();
@@ -329,24 +327,9 @@ fn view_03_provider_setup() {
 }
 
 #[test]
-fn view_04_home_empty() {
-    let mut app = home_app();
-    ok(&mut app, Req::Agents, json!({ "agents": [] }));
-    insta::assert_snapshot!(draw(&app));
-}
-
-#[test]
-fn view_04_home_with_agents_and_a_problem() {
-    let mut app = home_app();
-    ok(&mut app, Req::Recovery, recovery());
-    press(&mut app, KeyCode::Down);
-    insta::assert_snapshot!(draw(&app));
-}
-
-#[test]
 fn view_05_new_agent() {
     let mut app = home_app();
-    press(&mut app, KeyCode::Char('n'));
+    command(&mut app, "nuevo");
     assert_eq!(app.screen, Screen::NewAgent);
     typed(
         &mut app,
@@ -360,7 +343,7 @@ fn view_05_new_agent() {
 #[test]
 fn view_13_model_picker() {
     let mut app = home_app();
-    press(&mut app, KeyCode::Char('n'));
+    command(&mut app, "nuevo");
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Right);
     let calls = press(&mut app, KeyCode::Enter);
@@ -379,7 +362,7 @@ fn view_13_model_picker() {
 fn picking_a_profile_for_a_new_agent_creates_it_with_that_profile() {
     let mut app = home_app();
     app.new_agent.task = "Arreglar el login".into();
-    press(&mut app, KeyCode::Char('n'));
+    command(&mut app, "nuevo");
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Right); // Later → Exact
     press(&mut app, KeyCode::Right); // Exact → Profile
@@ -535,7 +518,7 @@ fn view_12_24_agent_history_and_failover_event() {
 #[test]
 fn view_22_providers() {
     let mut app = home_app();
-    let calls = press(&mut app, KeyCode::Char('p'));
+    let calls = command(&mut app, "proveedores");
     assert_eq!(methods(&calls), ["providers.list"]);
     insta::assert_snapshot!(draw(&app));
 }
@@ -543,7 +526,7 @@ fn view_22_providers() {
 #[test]
 fn view_22_provider_detail_with_a_temporary_limit_and_estimated_quota() {
     let mut app = home_app();
-    press(&mut app, KeyCode::Char('p'));
+    command(&mut app, "proveedores");
     ok(&mut app, Req::Providers, providers());
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
@@ -553,16 +536,19 @@ fn view_22_provider_detail_with_a_temporary_limit_and_estimated_quota() {
 #[test]
 fn view_30_recovery_center() {
     let mut app = home_app();
-    press(&mut app, KeyCode::Char('r'));
+    command(&mut app, "recovery");
     ok(&mut app, Req::Recovery, recovery());
     insta::assert_snapshot!(draw(&app));
 }
 
 // --- P09.S9: contexto, skills y MCP compartidos (FLOW 20, 21, 32, 33, 35) ------
 
+/// Un comando `/…` escrito en el chat.
 fn command(app: &mut App, text: &str) -> Vec<Call> {
-    press(app, KeyCode::Char(':'));
-    typed(app, text);
+    typed(app, &format!("/{text}"));
+    if !app.completions().1.is_empty() {
+        press(app, KeyCode::Esc); // cierra el desplegable: Enter corre lo escrito tal cual
+    }
     press(app, KeyCode::Enter)
 }
 
@@ -680,7 +666,7 @@ fn view_32_shared_skills_toggle() {
     assert_eq!(calls[0].params["name"], "release-notes");
     assert_eq!(calls[0].params["enabled"], true);
     press(&mut app, KeyCode::Esc);
-    assert_eq!(app.screen, Screen::Home);
+    assert_eq!(app.screen, Screen::Chat);
 }
 
 #[test]
@@ -770,14 +756,14 @@ fn open_without_setup_goes_home_without_listing_other_projects() {
     // Sin proyecto en la base, `agent.list` traería agentes de otros proyectos.
     assert_eq!(
         methods(&calls),
-        ["chat.get", "models.list", "skills.list", "skills.list"]
+        ["system.get", "chat.get", "models.list", "skills.list", "skills.list"]
     );
 }
 
 #[test]
 fn no_eligible_provider_keeps_the_task_and_comes_back() {
     let mut app = home_app();
-    press(&mut app, KeyCode::Char('n'));
+    command(&mut app, "nuevo");
     typed(&mut app, "Agregar login");
     for _ in 0..4 {
         press(&mut app, KeyCode::Enter);
@@ -803,7 +789,7 @@ fn no_eligible_provider_keeps_the_task_and_comes_back() {
 #[test]
 fn an_unavailable_exact_model_is_never_substituted() {
     let mut app = home_app();
-    press(&mut app, KeyCode::Char('n'));
+    command(&mut app, "nuevo");
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Enter);
@@ -824,9 +810,7 @@ fn an_unavailable_exact_model_is_never_substituted() {
 #[test]
 fn spawn_task_starting_with_a_path_is_not_a_model() {
     let mut app = home_app();
-    app.update(key(KeyCode::Char(':')));
-    typed(&mut app, "spawn src/main.rs crashes on empty input");
-    let calls = press(&mut app, KeyCode::Enter);
+    let calls = command(&mut app, "spawn src/main.rs crashes on empty input");
     assert_eq!(methods(&calls), ["agent.create"]);
     assert_eq!(
         calls[0].params["title"],
@@ -838,10 +822,7 @@ fn spawn_task_starting_with_a_path_is_not_a_model() {
 #[test]
 fn created_agent_opens_its_view() {
     let mut app = home_app();
-    let calls = app.update(key(KeyCode::Char(':')));
-    assert!(calls.is_empty());
-    typed(&mut app, "spawn claude/sonnet implement auth");
-    let calls = press(&mut app, KeyCode::Enter);
+    let calls = command(&mut app, "spawn claude/sonnet implement auth");
     assert_eq!(methods(&calls), ["agent.create"]);
     assert_eq!(calls[0].params["model"], "claude/sonnet");
     assert_eq!(calls[0].params["title"], "implement auth");
@@ -907,7 +888,7 @@ fn tabs_fetch_their_data() {
         ["agent.history"]
     );
     let calls = press(&mut app, KeyCode::Esc);
-    assert_eq!(app.screen, Screen::Home);
+    assert_eq!(app.screen, Screen::Chat);
     assert!(methods(&calls).contains(&"agent.list"));
 }
 
@@ -916,15 +897,7 @@ fn bus_events_refresh_on_the_next_tick_without_piling_up() {
     let mut app = home_app();
     app.update(Msg::Event("agent.event".into(), serde_json::Value::Null));
     let calls = app.update(Msg::Tick(NOW));
-    assert_eq!(
-        methods(&calls),
-        [
-            "agent.list",
-            "providers.list",
-            "recovery.list",
-            "system.get"
-        ]
-    );
+    assert_eq!(methods(&calls)[..2], ["agent.list", "system.get"]);
     // Con respuestas pendientes no se piden más.
     app.update(Msg::Event("agent.event".into(), serde_json::Value::Null));
     assert!(app.update(Msg::Tick(NOW)).is_empty());
@@ -938,7 +911,7 @@ fn bus_events_refresh_on_the_next_tick_without_piling_up() {
 #[test]
 fn recovery_actions_and_disconnection() {
     let mut app = home_app();
-    press(&mut app, KeyCode::Char('r'));
+    command(&mut app, "recovery");
     ok(&mut app, Req::Recovery, recovery());
     let calls = press(&mut app, KeyCode::Char('r'));
     assert_eq!(
@@ -1076,10 +1049,9 @@ fn chat_mascot_respects_the_kill_switches() {
 #[test]
 fn mascot_only_shows_in_the_main_chat() {
     let mut app = chat_running_app();
-    // Mismo agente «RUNNING», pero en la vista de agente (Esc → Home → Enter).
-    press(&mut app, KeyCode::Esc);
+    // Mismo agente «RUNNING», pero en la vista de agente (^O desde la barra lateral).
     ok(&mut app, Req::Agents, agents());
-    let calls = press(&mut app, KeyCode::Enter);
+    let calls = app.update(Msg::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
     assert_eq!(methods(&calls), ["agent.inspect"]);
     ok(&mut app, Req::Inspect, inspect());
     let screen = draw(&app);
@@ -1372,10 +1344,13 @@ fn type_text(app: &mut App, text: &str) {
     }
 }
 
+/// Las skills que ofrece el desplegable (sin los comandos de Symphony).
 fn names(app: &App) -> Vec<String> {
-    app.skill_matches()
-        .iter()
-        .map(|s| s["name"].as_str().unwrap().to_string())
+    app.completions()
+        .1
+        .into_iter()
+        .filter(|c| !c.command)
+        .map(|c| c.label)
         .collect()
 }
 
@@ -1387,7 +1362,8 @@ fn slash_opens_the_claude_catalog_and_filters_while_typing() {
     let mut app = skills_app();
     type_text(&mut app, "/");
     assert_eq!(names(&app), ["deslop", "flintstone", "ponytail:review"]);
-    assert!(draw(&app).contains("/flintstone"));
+    // Los comandos de Symphony van primero.
+    assert!(draw(&app).contains("/spawn"));
     type_text(&mut app, "fl");
     assert_eq!(names(&app), ["flintstone"]);
     // Coincidencias por el inicio primero, luego las que lo contienen.
@@ -1402,16 +1378,16 @@ fn slash_opens_the_claude_catalog_and_filters_while_typing() {
 #[test]
 fn right_arrow_completes_the_selected_skill_and_up_down_choose() {
     let mut app = skills_app();
-    type_text(&mut app, "/");
+    type_text(&mut app, "/des");
     press(&mut app, KeyCode::Right);
     assert_eq!(app.chat_input, "/deslop ");
     let mut app = skills_app();
-    type_text(&mut app, "/");
+    type_text(&mut app, "/f");
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down); // tope
     press(&mut app, KeyCode::Up);
-    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
     assert_eq!(app.chat_input, "/flintstone ");
 }
 
@@ -1466,7 +1442,7 @@ fn tasks_json() -> Value {
 #[test]
 fn view_15_task_list_and_view_16_task_detail() {
     let mut app = home_app();
-    let calls = press(&mut app, KeyCode::Char('t'));
+    let calls = command(&mut app, "tareas");
     assert_eq!(app.screen, Screen::Tasks);
     assert_eq!(methods(&calls), ["task.list"]);
     ok(&mut app, Req::Tasks, tasks_json());
@@ -1498,7 +1474,7 @@ fn view_15_task_list_and_view_16_task_detail() {
 #[test]
 fn view_17_milestone_review_decides_only_what_the_user_asks() {
     let mut app = home_app();
-    let calls = press(&mut app, KeyCode::Char('m'));
+    let calls = command(&mut app, "milestones");
     assert_eq!(app.screen, Screen::Milestones);
     assert_eq!(methods(&calls), ["milestone.list"]);
     ok(
@@ -1539,7 +1515,7 @@ fn system_json() -> Value {
 #[test]
 fn view_18_system_and_view_19_performance_profile() {
     let mut app = home_app();
-    let calls = press(&mut app, KeyCode::Char('s'));
+    let calls = command(&mut app, "sistema");
     assert_eq!(app.screen, Screen::System);
     assert_eq!(methods(&calls), ["system.get"]);
     ok(&mut app, Req::System, system_json());
@@ -1557,18 +1533,11 @@ fn view_18_system_and_view_19_performance_profile() {
 }
 
 #[test]
-fn home_shows_the_real_system_strip() {
+fn the_sidebar_shows_ram_usage() {
     let mut app = home_app();
     ok(&mut app, Req::System, system_json());
     let screen = draw(&app);
-    assert!(
-        screen.contains("CPU 61%") && screen.contains("slots pesados 1/1"),
-        "{screen}"
-    );
-    assert!(
-        screen.contains("1 operación(es) esperando turno"),
-        "{screen}"
-    );
+    assert!(screen.contains("RAM "), "{screen}");
 }
 
 fn open_flow(key: char) -> App {
@@ -1750,7 +1719,7 @@ fn chat_merge_needs_two_ctrl_g_after_an_approving_preflight() {
 #[test]
 fn view_17_creates_a_milestone_from_the_tui() {
     let mut app = home_app();
-    press(&mut app, KeyCode::Char('m'));
+    command(&mut app, "milestones");
     ok(&mut app, Req::Milestones, json!({ "milestones": [] }));
 
     press(&mut app, KeyCode::Char('n'));
@@ -1837,7 +1806,7 @@ fn chat_merge_confirmation_does_not_survive_leaving_the_chat() {
     );
     assert!(app.chat_merge_armed);
     // A otra pantalla y de vuelta.
-    press(&mut app, KeyCode::Esc);
+    command(&mut app, "proveedores");
     assert_ne!(app.screen, Screen::Chat);
     assert!(!app.chat_merge_armed || press(&mut app, KeyCode::Char('x')).is_empty());
     assert!(!app.chat_merge_armed, "salir del chat lo desarma");
@@ -2105,9 +2074,9 @@ fn the_status_bar_is_on_every_screen() {
     assert_eq!(chat.screen, Screen::Chat);
     assert!(status_bar(&chat, 96).starts_with("modelo "));
 
-    // Home y Stats, con el catálogo cargado.
+    // Chat con agentes y Stats, con el catálogo cargado.
     let home = status_app();
-    assert_eq!(home.screen, Screen::Home);
+    assert_eq!(home.screen, Screen::Chat);
     assert!(status_bar(&home, 96).starts_with("modelo claude/opus"));
 
     let mut stats = status_app();
@@ -2267,7 +2236,7 @@ fn branches_json() -> Value {
 
 fn branches_app() -> App {
     let mut app = home_app();
-    let calls = press(&mut app, KeyCode::Char('b'));
+    let calls = command(&mut app, "ramas");
     assert_eq!(app.screen, Screen::Branches);
     assert_eq!(methods(&calls), ["git.branches"]);
     ok(&mut app, Req::GitBranches, branches_json());
@@ -2302,7 +2271,7 @@ fn global_json() -> Value {
 
 fn global_app() -> App {
     let mut app = home_app();
-    let calls = press(&mut app, KeyCode::Char('g'));
+    let calls = command(&mut app, "global");
     assert_eq!(app.screen, Screen::GlobalStatus);
     assert_eq!(methods(&calls), ["usage.global"]);
     ok(&mut app, Req::UsageGlobal, global_json());
@@ -2311,7 +2280,7 @@ fn global_app() -> App {
 
 fn plan_app() -> App {
     let mut app = home_app();
-    let calls = press(&mut app, KeyCode::Char('a'));
+    let calls = command(&mut app, "avance");
     assert_eq!(app.screen, Screen::Plan);
     assert_eq!(methods(&calls), ["agent.list", "task.list"]);
     ok(&mut app, Req::Agents, agents());
@@ -2456,7 +2425,7 @@ fn the_global_view_reloads_with_r() {
     let calls = press(&mut app, KeyCode::Char('r'));
     assert_eq!(methods(&calls), ["usage.global"]);
     press(&mut app, KeyCode::Esc);
-    assert_eq!(app.screen, Screen::Home);
+    assert_eq!(app.screen, Screen::Chat);
 }
 
 // --- P19.S5: /orchester en el chat ---------------------------------------------------------
@@ -2519,6 +2488,7 @@ fn orchester_plans_waits_for_approval_and_launches_what_was_shown() {
 fn orchester_esc_discards_the_plan_and_an_empty_command_asks_for_a_task() {
     let mut app = chat_app();
     type_text(&mut app, "/orchester");
+    press(&mut app, KeyCode::Esc); // cierra el desplegable
     // Sin tarea no se pide nada al daemon.
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(matches!(app.notice, Some(Notice::Error(_))));
@@ -2557,4 +2527,83 @@ fn orchester_planner_failure_leaves_the_flow() {
     );
     assert!(app.orchester.is_none());
     assert!(matches!(app.notice, Some(Notice::Error(ref m)) if m.contains("sin cuota")));
+}
+
+// --- Chat: comandos, archivos y barra de agentes (2026-12-03) ---------------------------
+
+#[test]
+fn slash_offers_symphony_commands_with_any_model_and_enter_runs_them() {
+    let mut app = chat_app();
+    app.chat_model = Some("opencode/big-pickle".into());
+    type_text(&mut app, "/prov");
+    let (_, items) = app.completions();
+    assert_eq!(items[0].insert, "/proveedores");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.screen, Screen::Providers);
+    assert!(app.chat_input.is_empty());
+    // Esc vuelve al chat: ya no hay pantalla de agentes.
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.screen, Screen::Chat);
+}
+
+#[test]
+fn a_command_with_arguments_is_only_completed_and_typed_commands_run_on_enter() {
+    let mut app = chat_app();
+    type_text(&mut app, "/spa");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.chat_input, "/spawn ");
+    type_text(&mut app, "arregla el login");
+    let calls = press(&mut app, KeyCode::Enter);
+    assert_eq!(methods(&calls), ["agent.create"]);
+}
+
+#[test]
+fn at_completes_project_files_by_name() {
+    let mut app = chat_app();
+    app.files = vec![
+        "README.md".into(),
+        "crates/tui/src/main.rs".into(),
+        "src/main.rs".into(),
+    ];
+    type_text(&mut app, "revisa @mai");
+    let (title, items) = app.completions();
+    assert_eq!(title, "Archivos del proyecto");
+    assert_eq!(items[0].label, "src/main.rs");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.chat_input, "revisa @src/main.rs ");
+    assert!(app.completions().1.is_empty());
+}
+
+fn with_live_agents(app: &mut App) {
+    ok(
+        app,
+        Req::Agents,
+        json!({ "agents": [
+            { "agent_id": "01AGENTE1", "number": 1, "name": "allegro", "state": "RUNNING",
+              "task_code": "T-1", "task_title": "Arreglar el login", "model_id": "openai/gpt-6" },
+            { "agent_id": "01AGENTE2", "number": 2, "name": "adagio", "state": "FAILED",
+              "task_code": "T-2", "task_title": "Auditoría", "model_id": "google/gemini" },
+            { "agent_id": "01CHAT", "number": 3, "name": "andante", "state": "READY",
+              "task_code": "CHAT", "task_title": "chat", "model_id": "claude/sonnet" },
+        ]}),
+    );
+}
+
+#[test]
+fn the_chat_sidebar_lists_live_agents_by_name_and_ctrl_o_opens_one() {
+    let mut app = chat_app();
+    with_live_agents(&mut app);
+    let screen = draw(&app);
+    assert!(screen.contains("Agentes (2)"), "{screen}");
+    assert!(screen.contains("allegro") && screen.contains("adagio"));
+    assert!(!screen.contains("#1") && !screen.contains("andante"));
+    app.update(Msg::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL)));
+    app.update(Msg::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
+    assert_eq!(app.screen, Screen::Agent);
+    assert_eq!(app.agent.as_ref().unwrap().id, "01AGENTE2");
+    // /agente completa nombres.
+    let mut app = chat_app();
+    with_live_agents(&mut app);
+    type_text(&mut app, "/agente al");
+    assert_eq!(app.completions().1[0].insert, "/agente allegro");
 }

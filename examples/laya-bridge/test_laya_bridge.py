@@ -13,7 +13,7 @@ import laya_bridge as lb  # noqa: E402
 class FakeRouter:
     """Responde con la forma de Laya, con probabilidades redondeadas a 4 decimales."""
 
-    def predict(self, state, questions):
+    def predict(self, state, questions, model=None):
         answers = {}
         for qid, q in questions.items():
             if q["type"] == "choice":
@@ -71,6 +71,19 @@ class BridgeTest(unittest.TestCase):
         c.request("POST", lb.PATH, json.dumps({"state": "x", "questions": []}))
         self.assertEqual(c.getresponse().status, 422)
 
+
+    def test_el_modelo_se_carga_al_usarse_y_se_descarga_en_reposo(self):
+        fake = ("import sys,json\n"
+                "print(json.dumps({'ready': 1}), flush=True)\n"
+                "for l in sys.stdin: print(json.dumps({'result': {'answers': {}}}), flush=True)")
+        worker = lb.Worker(idle=0, command=[sys.executable, "-c", fake])
+        self.assertIsNone(worker.proc)
+        self.assertEqual(worker.predict("s", {}), {"answers": {}})
+        self.assertIsNotNone(worker.proc)
+        worker.reap()
+        self.assertIsNone(worker.proc)
+        self.assertEqual(worker.predict("s", {}), {"answers": {}})
+        worker.stop()
 
 if __name__ == "__main__":
     unittest.main()

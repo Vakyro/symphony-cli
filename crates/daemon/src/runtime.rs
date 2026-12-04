@@ -737,7 +737,6 @@ impl Runtime {
         let agent_id = AgentId::new();
         let task_id = TaskId::new();
         let worktree_id = WorktreeId::new();
-        let short_session = session_id.to_string().to_lowercase();
         let (branch, dir, wt_base) = if req.chat {
             let main = project
                 .as_ref()
@@ -750,20 +749,20 @@ impl Runtime {
                 main,
             )
         } else {
-            (
-                symphony_git::agent_branch(
-                    &short_session[short_session.len().saturating_sub(8)..],
-                    u32::try_from(number).unwrap_or(u32::MAX),
-                ),
-                format!("agent-{number:03}"),
-                base.clone(),
-            )
+            // Nombre en vez de número (allegro, adagio…): rama `symphony/<nombre>` y worktree
+            // de ruta corta; con `<ULID>/agent-NNN` pnpm pasaba MAX_PATH en Windows (SYM-03).
+            let name = symphony_core::agent_name(number);
+            (format!("symphony/{name}"), name, base.clone())
         };
-        let wt_path = self
-            .home
-            .join("worktrees")
-            .join(project_id.to_string())
-            .join(dir);
+        // Los 6 últimos caracteres del ULID (la parte aleatoria) separan proyectos que comparten
+        // home; el chat conserva su carpeta de siempre.
+        let project_dir = project_id.to_string();
+        let project_dir = if req.chat {
+            project_dir
+        } else {
+            project_dir[project_dir.len().saturating_sub(6)..].to_lowercase()
+        };
+        let wt_path = self.home.join("worktrees").join(project_dir).join(dir);
 
         // 4. Worktree. Si falla, no se creó nada en la base (y `prepare_worktree` ya revirtió
         // solo lo que llegó a crear este intento, sin tocar recursos preexistentes).

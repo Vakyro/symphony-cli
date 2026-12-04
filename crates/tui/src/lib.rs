@@ -167,6 +167,25 @@ fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Archivos del proyecto para completar `@` (lo versionado más lo nuevo no ignorado).
+/// ponytail: se lee una vez al abrir; los archivos creados después no aparecen hasta reabrir.
+fn project_files(cwd: &str) -> Vec<String> {
+    std::process::Command::new("git")
+        .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+        .current_dir(cwd)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .take(50_000)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Corre la TUI en la terminal hasta que el usuario salga.
 /// `cwd`: carpeta desde la que se abrió Symphony.
 pub async fn run<S>(
@@ -192,7 +211,9 @@ where
     });
     drop(tx);
 
+    let files = project_files(&cwd);
     let mut app = App::new(cwd);
+    app.files = files;
     app.now_ms = now_ms();
     let mut terminal = ratatui::init();
     // Para la rueda; con la captura activa, seleccionar texto pide Shift.

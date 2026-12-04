@@ -29,6 +29,7 @@ mod project_graph;
 pub mod providers;
 pub mod recorder;
 pub mod resources;
+pub mod retire;
 pub mod routing;
 pub mod runtime;
 pub mod scheduling;

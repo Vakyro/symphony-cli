@@ -101,6 +101,10 @@ async fn react(rt: &Runtime, agent: AgentId, outcome: Finished) {
         .map(|a| a.task_id);
     let Some(task) = task else { return };
     reconcile_and_start(rt, task, outcome).await;
+    // Agentes efímeros: el que termina deja su resumen y se borra (retire.rs).
+    if outcome != Finished::Failed {
+        rt.retire_finished(agent, outcome == Finished::Done).await;
+    }
 }
 
 /// Un agente que nació esperando puede haber perdido la carrera contra el fin de su dependencia

@@ -88,12 +88,11 @@ fn section(title: &str) -> Line<'static> {
 
 pub fn render(app: &App, f: &mut Frame) {
     THEME.with(|c| *c.borrow_mut() = Some(app.theme.clone()));
-    let bottom = if app.command.is_some() { 2 } else { 1 };
     let [header, body, status_bar, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(1),
-        Constraint::Length(bottom),
+        Constraint::Length(1),
     ])
     .areas(f.area());
 
@@ -102,7 +101,6 @@ pub fn render(app: &App, f: &mut Frame) {
         Screen::Chat => "· Chat",
         Screen::FirstRun => "· Configuración inicial",
         Screen::ProviderSetup => "· Proveedores",
-        Screen::Home => "",
         Screen::NewAgent => "· Nuevo agente",
         Screen::ModelPicker => "· Elegir ejecución",
         Screen::Agent => "· Agente",
@@ -144,7 +142,6 @@ pub fn render(app: &App, f: &mut Frame) {
         Screen::FirstRun => first_run(app, f, body),
         Screen::ProviderSetup | Screen::Providers => providers(app, f, body),
         Screen::Chat => chat(app, f, body),
-        Screen::Home => home(app, f, body),
         Screen::NewAgent => new_agent(app, f, body),
         Screen::ModelPicker => model_picker(app, f, body),
         Screen::Agent => agent(app, f, body),
@@ -187,10 +184,7 @@ fn hints(app: &App) -> &'static str {
         }
         Screen::Providers => "↑↓ elegir · r volver a detectar · d activar/desactivar · Esc volver",
         Screen::Chat => {
-            "Enter enviar · Tab modelo · ^Y copiar · ^E exportar · ^R revisar · ^G a main · F2 ratón · Esc"
-        }
-        Screen::Home => {
-            "↑↓ elegir · Enter abrir · n nuevo · t tareas · m milestones · a avance · b ramas · g status global · s sistema · p proveedores · r recovery · : comando · Esc chat · q salir"
+            "Enter enviar · / comandos · @ archivos · Tab modelo · ^↑↓ ^O agentes · ^Y copiar · ^G a main · F2 ratón · ^C salir"
         }
         Screen::NewAgent => "↑↓ campo · ←→ opción · Enter siguiente/crear · Esc cancelar",
         Screen::ModelPicker => "↑↓ elegir · Enter usar · Esc volver",
@@ -240,13 +234,6 @@ fn hints(app: &App) -> &'static str {
 
 fn footer_line(app: &App, f: &mut Frame, area: Rect) {
     let mut lines = Vec::new();
-    if let Some(cmd) = &app.command {
-        lines.push(Line::from(vec![
-            colored("> ", current_theme().brand),
-            Span::raw(cmd.clone()),
-            Span::raw("▏"),
-        ]));
-    }
     lines.push(match &app.notice {
         Some(Notice::Error(e)) => Line::from(colored(format!(" {e}"), current_theme().error)),
         Some(Notice::Info(i)) => Line::from(colored(format!(" {i}"), current_theme().ok)),
@@ -1238,6 +1225,15 @@ fn orchester_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 }
 
 fn chat(app: &App, f: &mut Frame, area: Rect) {
+    // Barra lateral con los agentes vivos si hay ancho (o si hay alguno trabajando).
+    let area = if area.width >= 90 || (area.width >= 60 && !app.live_agents().is_empty()) {
+        let [side, main] =
+            Layout::horizontal([Constraint::Length(28), Constraint::Min(30)]).areas(area);
+        agents_sidebar(app, f, side);
+        main
+    } else {
+        area
+    };
     let view = app.chat.as_ref();
     let state = view.map_or("", |v| v.state()).to_string();
     let reason = view
@@ -1364,9 +1360,9 @@ fn chat(app: &App, f: &mut Frame, area: Rect) {
     skill_popup(app, f, body);
 }
 
-/// Desplegable de skills sobre la conversación, pegado a la caja de mensaje.
+/// Desplegable de `/`, `$` y `@` sobre la conversación, pegado a la caja de mensaje.
 fn skill_popup(app: &App, f: &mut Frame, body: Rect) {
-    let matches = app.skill_matches();
+    let (title, matches) = app.completions();
     if matches.is_empty() {
         return;
     }
@@ -1379,17 +1375,15 @@ fn skill_popup(app: &App, f: &mut Frame, body: Rect) {
         height,
         ..body
     };
-    let prefix = app.skill_prefix().unwrap_or('/');
     let lines: Vec<Line> = matches[start..start + rows]
         .iter()
         .enumerate()
         .map(|(i, m)| {
             let selected = start + i == sel;
-            let name = format!("{prefix}{}", text(&m["name"]));
             let row = Line::from(vec![
                 marker(selected),
-                bold(format!("{name:<30} ")),
-                dim(text(&m["description"])),
+                bold(format!("{:<30} ", m.insert)),
+                dim(m.desc.clone()),
             ]);
             if selected {
                 row.style(theme_fg(current_theme().brand))
@@ -1398,130 +1392,71 @@ fn skill_popup(app: &App, f: &mut Frame, body: Rect) {
             }
         })
         .collect();
-    let who = if prefix == '/' { "Claude" } else { "Codex" };
     f.render_widget(Clear, area);
     f.render_widget(
         Paragraph::new(lines).block(boxed(&format!(
-            "Skills de {who} ({}) · → completa · ↑↓ elige · Esc cierra",
+            "{title} ({}) · Tab completa · ↑↓ elige · Esc cierra",
             matches.len()
         ))),
         area,
     );
 }
 
-// --- 04 Home ----------------------------------------------------------------
-
-fn agent_row(a: &Value, selected: bool) -> Line<'static> {
-    let state = text(&a["state"]);
-    let model = a["model_id"].as_str().unwrap_or("—").to_string();
-    Line::from(vec![
-        marker(selected),
-        bold(format!("#{:<3}", num(&a["number"]))),
-        colored(format!("{state:<19}"), state_color(&state)),
-        Span::raw(format!("{model:<18} ")),
-        Span::raw(text(&a["task_title"])),
-    ])
-}
-
-fn home(app: &App, f: &mut Frame, area: Rect) {
+/// Barra lateral del chat: los agentes que trabajan ahora, por nombre (como las pestañas de
+/// Warp). Al terminar se retiran y desaparecen de aquí.
+fn agents_sidebar(app: &App, f: &mut Frame, area: Rect) {
+    let live = app.live_agents();
+    let width = usize::from(area.width.saturating_sub(4));
     let mut lines = Vec::new();
-    // Banner de problema crítico (FLOW §5): visible pero no intrusivo.
-    let recovery = app.recovery.len();
-    if recovery > 0 {
-        lines.push(Line::from(colored(
-            format!(
-                "⚠ {recovery} problema(s) por recuperar: pulsa r para abrir el Recovery Center."
-            ),
-            current_theme().warn,
-        )));
+    if live.is_empty() {
+        lines.push(Line::from(dim("Ninguno.")));
+        lines.push(Line::from(dim("/spawn <tarea> lanza uno.")));
     }
-    let attention = app.providers_needing_attention();
-    if attention > 0 {
-        lines.push(Line::from(colored(
-            format!("⚠ {attention} proveedor(es) necesitan atención: pulsa p."),
-            current_theme().warn,
-        )));
-    }
-    if !app.initialized() && app.loaded() {
-        lines.push(Line::from(dim(
-            "Proyecto abierto sin configurar: se usan los valores por defecto.",
-        )));
-    }
-    if !lines.is_empty() {
-        lines.push(Line::raw(""));
-    }
-
-    lines.push(section("AGENTES"));
-    let active = app.active_agents();
-    let finished = app.finished_agents();
-    if active.is_empty() && finished.is_empty() {
-        lines.push(Line::raw(""));
-        lines.push(Line::from(vec![
-            Span::raw("  Todavía no hay agentes. "),
-            bold("Pulsa n para crear el primero."),
-        ]));
-        lines.push(Line::from(dim(
-            "  También: p proveedores · r recovery · : comandos",
-        )));
-    }
-    for (i, a) in active.iter().enumerate() {
-        lines.push(agent_row(a, i == app.selected));
-        let state = a["state"].as_str().unwrap_or("");
-        if !matches!(state, "RUNNING" | "READY") {
-            let why = a["state_reason"]
-                .as_str()
-                .map_or_else(|| state_phrase(state).to_string(), str::to_string);
-            lines.push(Line::from(dim(format!("      {why}"))));
-        }
-    }
-    if !finished.is_empty() {
-        lines.push(Line::raw(""));
-        lines.push(section("COMPLETADOS"));
-        for (i, a) in finished.iter().enumerate() {
-            lines.push(agent_row(a, active.len() + i == app.selected));
-        }
-    }
-
-    lines.push(Line::raw(""));
-    lines.push(section("PROVEEDORES"));
-    let mut strip = vec![Span::raw("  ")];
-    for p in &app.providers {
-        let enabled = p["enabled"].as_bool().unwrap_or(true);
-        let state = if enabled {
-            text(&p["setup_state"])
+    for (i, a) in live.iter().enumerate() {
+        let state = text(&a["state"]);
+        let dot = if state == "RUNNING" { "● " } else { "○ " };
+        let name = Line::from(vec![
+            marker(i == app.side_sel),
+            colored(dot, state_color(&state)),
+            bold(text(&a["name"])),
+        ]);
+        lines.push(if i == app.side_sel {
+            name.style(theme_fg(current_theme().brand))
         } else {
-            "DESACTIVADO".into()
-        };
-        strip.push(Span::raw(format!("{} ", text(&p["display_name"]))));
-        strip.push(colored(format!("{state}   "), state_color(&state)));
-    }
-    lines.push(Line::from(strip));
-
-    lines.push(Line::raw(""));
-    lines.push(section("SISTEMA"));
-    match app.system.as_ref() {
-        Some(s) => {
-            let pct = |v: &Value| v.as_f64().map_or("—".to_string(), |p| format!("{p:.0}%"));
-            lines.push(Line::raw(format!(
-                "  Perfil {} · CPU {} · RAM {} · slots pesados {}/{}",
-                text(&s["profile"]),
-                pct(&s["cpu_pct"]),
-                pct(&s["ram_pct"]),
-                num(&s["heavy_slots_used"]),
-                num(&s["heavy_slots_total"])
-            )));
-            let waiting = s["waiting"].as_array().map_or(0, Vec::len);
-            if waiting > 0 {
-                lines.push(Line::from(colored(
-                    format!("  {waiting} operación(es) esperando turno: s para ver por qué."),
-                    current_theme().warn,
-                )));
-            }
+            name
+        });
+        let model = a["model_id"].as_str().unwrap_or("—");
+        lines.push(Line::from(dim(format!("    {}", truncate(model, width.saturating_sub(4))))));
+        lines.push(Line::from(dim(format!(
+            "    {}",
+            truncate(&text(&a["task_title"]), width.saturating_sub(4))
+        ))));
+        if state == "FAILED" {
+            lines.push(Line::from(colored("    falló: /agente para ver", state_color(&state))));
         }
-        None => lines.push(Line::from(dim("  Midiendo…"))),
     }
-
-    paragraph(f, area, "Inicio", lines);
+    let mut foot = Vec::new();
+    if !app.recovery.is_empty() {
+        foot.push(Line::from(colored(
+            format!("⚠ {} por recuperar (/recovery)", app.recovery.len()),
+            current_theme().warn,
+        )));
+    }
+    if let Some(sys) = &app.system
+        && let Some(ram) = sys["ram_pct"].as_f64()
+    {
+        foot.push(Line::from(dim(format!("RAM {ram:.0}%"))));
+    }
+    let foot_h = u16::try_from(foot.len()).unwrap_or(0);
+    let [top, bottom] =
+        Layout::vertical([Constraint::Min(3), Constraint::Length(foot_h)]).areas(area);
+    f.render_widget(
+        Paragraph::new(lines).block(boxed(&format!("Agentes ({})", live.len())).title_bottom(
+            Line::from(dim(" ^↑↓ elige · ^O abre ")).right_aligned(),
+        )),
+        top,
+    );
+    f.render_widget(Paragraph::new(foot), bottom);
 }
 
 // --- 05 New Agent / 13 Model Picker -----------------------------------------

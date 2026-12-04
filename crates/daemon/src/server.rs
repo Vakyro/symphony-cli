@@ -868,6 +868,7 @@ async fn agent_create(req: Request, state: &State) -> Response {
                 "agent_id": c.agent_id.to_string(),
                 "task_id": c.task_id.to_string(),
                 "number": c.number,
+                "name": symphony_core::agent_name(c.number),
                 "task_code": c.task_code,
                 "worktree": c.worktree.display().to_string(),
                 "branch": c.branch,
@@ -956,6 +957,7 @@ fn agent_list(req: Request, state: &State) -> Response {
                     json!({
                         "agent_id": a.agent_id.to_string(),
                         "number": a.number,
+                        "name": symphony_core::agent_name(a.number),
                         "state": a.state.as_str(),
                         "state_reason": a.state_reason,
                         "task_code": a.task_code,
