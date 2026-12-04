@@ -585,7 +585,8 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
         }) => {
             let mut conn = client::connect_or_start(home).await?;
             let res = client::call(&mut conn, "models.list", json!({})).await?;
-            for m in res["models"].as_array().into_iter().flatten() {
+            let all = res["models"].as_array().into_iter().flatten();
+            for m in all.filter(|m| m["available"].as_bool().unwrap_or(true)) {
                 println!(
                     "{:<48} {}",
                     m["id"].as_str().unwrap_or(""),

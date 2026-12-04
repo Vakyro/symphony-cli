@@ -139,6 +139,14 @@ pub async fn save(
                     repo::upsert_model(tx, m, now)?;
                 }
             }
+            // De OpenCode Zen solo quedan los gratis: los de pago registrados antes se apagan
+            // (nada borra un modelo: el historial de runs los referencia).
+            tx.execute(
+                "UPDATE models SET enabled = 0 WHERE provider_id = 'opencode'
+                   AND cli_model_id LIKE 'opencode/%' AND cli_model_id NOT LIKE '%-free'
+                   AND cli_model_id <> 'opencode/big-pickle'",
+                [],
+            )?;
             // Ventana, velocidad y puntajes iniciales por profile de los modelos nuevos.
             crate::routing::bootstrap(tx)?;
             Ok(())
