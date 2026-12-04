@@ -106,7 +106,10 @@ fn columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
 
 /// `(columna, tabla padre, columna del padre)`. Una FK sin columna explícita apunta a la clave
 /// primaria del padre; las de clave compuesta no se tocan (no hay en el esquema).
-pub(crate) fn foreign_keys(conn: &Connection, table: &str) -> rusqlite::Result<Vec<(String, String, String)>> {
+pub(crate) fn foreign_keys(
+    conn: &Connection,
+    table: &str,
+) -> rusqlite::Result<Vec<(String, String, String)>> {
     let rows: Vec<(String, String, Option<String>)> = conn
         .prepare(&format!("PRAGMA foreign_key_list(\"{table}\")"))?
         .query_map([], |r| Ok((r.get(3)?, r.get(2)?, r.get(4)?)))?

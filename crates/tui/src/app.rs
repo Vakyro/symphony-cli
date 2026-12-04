@@ -143,8 +143,23 @@ pub const CHAT_COMMANDS: [(&str, &str); 18] = [
 
 /// Nombres de antes (en inglés) que siguen funcionando con `/`, sin salir en el desplegable.
 const COMMAND_ALIASES: [&str; 17] = [
-    "agent", "new", "providers", "context", "ctx", "tasks", "task", "milestone", "plan",
-    "branches", "status", "system", "sys", "profile", "performance", "usage", "quit",
+    "agent",
+    "new",
+    "providers",
+    "context",
+    "ctx",
+    "tasks",
+    "task",
+    "milestone",
+    "plan",
+    "branches",
+    "status",
+    "system",
+    "sys",
+    "profile",
+    "performance",
+    "usage",
+    "quit",
 ];
 
 /// Comandos que necesitan algo después: Enter en el desplegable solo los completa.
@@ -1989,7 +2004,10 @@ impl App {
         if let Some(word) = input.strip_prefix('$')
             && self.skill_prefix() == Some('$')
         {
-            return ("Skills de Codex".into(), ranked(skills("openai", '$'), word));
+            return (
+                "Skills de Codex".into(),
+                ranked(skills("openai", '$'), word),
+            );
         }
         (String::new(), Vec::new())
     }
@@ -2205,7 +2223,8 @@ impl App {
         // `/comando …` de Symphony se corre aquí; cualquier otro `/…` (una skill) va al modelo.
         if let Some(line) = text.strip_prefix('/') {
             let cmd = line.split_whitespace().next().unwrap_or("");
-            if CHAT_COMMANDS.iter().any(|(name, _)| *name == cmd) || COMMAND_ALIASES.contains(&cmd) {
+            if CHAT_COMMANDS.iter().any(|(name, _)| *name == cmd) || COMMAND_ALIASES.contains(&cmd)
+            {
                 self.chat_input.clear();
                 return self.run_command(line);
             }

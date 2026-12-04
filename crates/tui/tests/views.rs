@@ -185,7 +185,10 @@ fn home_app() -> App {
 
 fn agent_app(tab: Tab) -> App {
     let mut app = home_app();
-    let calls = app.update(Msg::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
+    let calls = app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    )));
     assert_eq!(methods(&calls), ["agent.inspect"]);
     ok(&mut app, Req::Inspect, inspect());
     let a = app.agent.as_mut().unwrap();
@@ -756,7 +759,13 @@ fn open_without_setup_goes_home_without_listing_other_projects() {
     // Sin proyecto en la base, `agent.list` traería agentes de otros proyectos.
     assert_eq!(
         methods(&calls),
-        ["system.get", "chat.get", "models.list", "skills.list", "skills.list"]
+        [
+            "system.get",
+            "chat.get",
+            "models.list",
+            "skills.list",
+            "skills.list"
+        ]
     );
 }
 
@@ -1051,7 +1060,10 @@ fn mascot_only_shows_in_the_main_chat() {
     let mut app = chat_running_app();
     // Mismo agente «RUNNING», pero en la vista de agente (^O desde la barra lateral).
     ok(&mut app, Req::Agents, agents());
-    let calls = app.update(Msg::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
+    let calls = app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    )));
     assert_eq!(methods(&calls), ["agent.inspect"]);
     ok(&mut app, Req::Inspect, inspect());
     let screen = draw(&app);
@@ -2597,8 +2609,14 @@ fn the_chat_sidebar_lists_live_agents_by_name_and_ctrl_o_opens_one() {
     assert!(screen.contains("Agentes (2)"), "{screen}");
     assert!(screen.contains("allegro") && screen.contains("adagio"));
     assert!(!screen.contains("#1") && !screen.contains("andante"));
-    app.update(Msg::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL)));
-    app.update(Msg::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)));
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Down,
+        KeyModifiers::CONTROL,
+    )));
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    )));
     assert_eq!(app.screen, Screen::Agent);
     assert_eq!(app.agent.as_ref().unwrap().id, "01AGENTE2");
     // /agente completa nombres.

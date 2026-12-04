@@ -961,10 +961,23 @@ fn forget_agent_drops_its_memory_but_keeps_runs_and_other_agents() {
     .unwrap();
     crate::repo::forget_agent(&conn, a, 9).unwrap();
     let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-    assert_eq!(count("SELECT COUNT(*) FROM messages"), 1, "solo queda la del otro agente");
+    assert_eq!(
+        count("SELECT COUNT(*) FROM messages"),
+        1,
+        "solo queda la del otro agente"
+    );
     assert_eq!(count("SELECT COUNT(*) FROM checkpoints"), 0);
-    assert_eq!(count("SELECT COUNT(*) FROM events WHERE agent_id IS NOT NULL"), 0);
-    assert_eq!(count("SELECT COUNT(*) FROM agent_runs WHERE start_checkpoint_id IS NULL"), 1);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM events WHERE agent_id IS NOT NULL"),
+        0
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM agent_runs WHERE start_checkpoint_id IS NULL"),
+        1
+    );
     assert_eq!(count("SELECT archived_at FROM agents WHERE number = 1"), 9);
-    assert_eq!(count("SELECT COUNT(*) FROM agents WHERE archived_at IS NULL"), 1);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM agents WHERE archived_at IS NULL"),
+        1
+    );
 }

@@ -235,6 +235,8 @@ enum Cmd {
 enum ProvidersCmd {
     /// Vuelve a detectar los CLIs instalados.
     Refresh,
+    /// Los modelos de cada proveedor, con el id que acepta `-m`.
+    Models,
 }
 
 #[derive(Subcommand)]
@@ -578,6 +580,19 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
             };
             shared_command(home, method, toggle, "skill").await?;
         }
+        Some(Cmd::Providers {
+            action: Some(ProvidersCmd::Models),
+        }) => {
+            let mut conn = client::connect_or_start(home).await?;
+            let res = client::call(&mut conn, "models.list", json!({})).await?;
+            for m in res["models"].as_array().into_iter().flatten() {
+                println!(
+                    "{:<48} {}",
+                    m["id"].as_str().unwrap_or(""),
+                    m["display_name"].as_str().unwrap_or("")
+                );
+            }
+        }
         Some(Cmd::Providers { action }) => {
             let method = if matches!(action, Some(ProvidersCmd::Refresh)) {
                 "providers.refresh"
@@ -697,7 +712,9 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
             let _ = client::call(&mut conn, "agent.stop", json!({ "agent": agent })).await?;
             println!("agente {agent} detenido");
             if let Some(b) = branch {
-                println!("  su trabajo queda en la rama {b} (git merge {b}); resumen en .symphony/SYMPHONY.md");
+                println!(
+                    "  su trabajo queda en la rama {b} (git merge {b}); resumen en .symphony/SYMPHONY.md"
+                );
             }
         }
         Some(Cmd::Kill { agent }) => {
@@ -1104,13 +1121,7 @@ fn print_agents(res: &Value) {
         let state = a["state"].as_str().unwrap_or("—");
         let model = a["model_id"].as_str().unwrap_or("—");
         let task = a["task_title"].as_str().unwrap_or("—");
-        println!(
-            "{:<16} {:<15} {:<20} {}",
-            name,
-            state,
-            model,
-            task
-        );
+        println!("{:<16} {:<15} {:<20} {}", name, state, model, task);
     }
 }
 
@@ -1460,7 +1471,12 @@ fn print_usage(v: &Value) {
             },
             u["runs"],
             u["tokens_in"],
-            u["tokens_out"]
+            // Los CLIs informan solo el contexto de entrada: un 0 de salida sería falso (SYM-09).
+            if u["source"] == "REPORTED" && u["tokens_out"].as_i64() == Some(0) {
+                "—".to_string()
+            } else {
+                u["tokens_out"].to_string()
+            }
         );
     }
     println!(

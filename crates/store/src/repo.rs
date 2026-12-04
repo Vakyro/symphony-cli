@@ -458,7 +458,9 @@ const FORGET_KEEP: [&str; 5] = [
 /// del writer: si algo falla, no se borra nada.
 pub fn forget_agent(conn: &Connection, agent: AgentId, now: i64) -> Result<(), RepoError> {
     let tables: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut fks = Vec::new(); // (hija, columna, padre, columna del padre)
@@ -504,7 +506,10 @@ fn purge_children(
             // Autorreferencia (`parent_process_id`) o ciclo: se desengancha; la fila se borra
             // en su propio nivel.
             if child == parent {
-                conn.execute(&format!("UPDATE \"{child}\" SET \"{col}\" = NULL WHERE {rows}"), [&ids])?;
+                conn.execute(
+                    &format!("UPDATE \"{child}\" SET \"{col}\" = NULL WHERE {rows}"),
+                    [&ids],
+                )?;
             }
             continue;
         }

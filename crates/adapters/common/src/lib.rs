@@ -338,15 +338,75 @@ pub fn broker(req: &SpawnRequest) -> Option<(HookCommand, Vec<(String, String)>)
     Some((command, env))
 }
 
+/// Cuánto vale una lista de modelos guardada antes de pedirla de nuevo.
+const MODELS_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// Tras este tiempo una consulta lanzada ya terminó (`<cli> models` tarda unos segundos).
+const MODELS_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
+/// Una consulta que sigue sin terminar tras esto se da por colgada.
+const MODELS_STALE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// La salida guardada de `<binary> models`. Si falta o venció, pide una nueva **sin esperarla**:
+/// lanza el CLI suelto, con la salida a `<cache>.tmp`, y la próxima llamada la promueve si
+/// `valid`. Así el proceso que la pidió puede morir sin perderla, y hay un lanzamiento a la vez
+/// (el `.tmp` se crea con `create_new`).
+pub fn cached_models_output(
+    binary: &std::path::Path,
+    path: &std::path::Path,
+    valid: impl Fn(&str) -> bool,
+) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let tmp = path.with_extension("tmp");
+    let age = |p: &std::path::Path| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+    };
+    if age(&tmp).is_some_and(|a| a > MODELS_SETTLE) {
+        if std::fs::read_to_string(&tmp).is_ok_and(|t| valid(&t)) {
+            let _ = std::fs::rename(&tmp, path);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    if age(path).is_none_or(|a| a > MODELS_TTL) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if age(&tmp).is_some_and(|a| a > MODELS_STALE) {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        if let Ok(out) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            let started = Command::new(binary)
+                .arg("models")
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(out))
+                .stderr(Stdio::null())
+                .spawn();
+            if started.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+    std::fs::read_to_string(path).ok()
+}
+
 /// Variable con los servidores MCP extra del usuario (`mcp.toml`), en JSON (P09.S9).
 pub const ENV_MCP_EXTRA: &str = "SYMPHONY_MCP_EXTRA";
 /// Variable con el plugin de sesión que lleva las skills compartidas (P09.S9).
 pub const ENV_PLUGIN_DIR: &str = "SYMPHONY_PLUGIN_DIR";
+/// Agente en segundo plano (no el chat): el CLI arranca solo con los servidores MCP de Symphony
+/// y de `mcp.toml`, no con todos los del usuario, que cuestan cientos de MB por agente.
+pub const ENV_LEAN: &str = "SYMPHONY_LEAN";
 
 /// `true` si la variable de entorno es de transporte interno entre el daemon y los
 /// adapters y nunca debe propagarse al entorno del proceso CLI ni de sus herramientas.
 pub fn is_internal_env(key: &str) -> bool {
-    key == ENV_MCP_EXTRA || key == ENV_PLUGIN_DIR
+    key == ENV_MCP_EXTRA || key == ENV_PLUGIN_DIR || key == ENV_LEAN
 }
 
 /// Un servidor MCP del usuario que se registra por invocación.

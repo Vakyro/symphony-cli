@@ -4,12 +4,11 @@
 //! primeros 48 agentes son `allegro`, `adagio`…; después se combinan (`allegro-adagio`).
 
 const WORDS: [&str; 48] = [
-    "allegro", "adagio", "andante", "presto", "largo", "lento", "vivace", "coda", "fuga",
-    "rondo", "tempo", "forte", "piano", "legato", "staccato", "sonata", "preludio", "nocturno",
-    "minueto", "scherzo", "bolero", "tango", "son", "huapango", "cumbia", "danzon", "bajo",
-    "viola", "oboe", "fagot", "arpa", "flauta", "cello", "corno", "tuba", "timbal", "clave",
-    "maraca", "guiro", "acorde", "compas", "motivo", "himno", "aria", "canon", "coral", "eco",
-    "pulso",
+    "allegro", "adagio", "andante", "presto", "largo", "lento", "vivace", "coda", "fuga", "rondo",
+    "tempo", "forte", "piano", "legato", "staccato", "sonata", "preludio", "nocturno", "minueto",
+    "scherzo", "bolero", "tango", "son", "huapango", "cumbia", "danzon", "bajo", "viola", "oboe",
+    "fagot", "arpa", "flauta", "cello", "corno", "tuba", "timbal", "clave", "maraca", "guiro",
+    "acorde", "compas", "motivo", "himno", "aria", "canon", "coral", "eco", "pulso",
 ];
 
 /// `1` → `allegro`, `48` → `pulso`, `49` → `allegro-allegro`, `50` → `adagio-allegro`.
@@ -42,7 +41,10 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for n in 1..=600 {
             let name = agent_name(n);
-            assert!(!name.chars().any(|c| c.is_ascii_digit() || c == ' '), "{name}");
+            assert!(
+                !name.chars().any(|c| c.is_ascii_digit() || c == ' '),
+                "{name}"
+            );
             assert!(seen.insert(name.clone()), "repetido: {name}");
             assert_eq!(agent_number(&name), Some(n), "{name}");
         }

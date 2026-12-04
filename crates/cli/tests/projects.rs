@@ -241,7 +241,7 @@ fn a_plain_folder_becomes_a_document_project() {
         &["spawn", "Redactar el informe", "--profile", "@write"],
     );
     assert!(ok, "spawn con @write: {out}");
-    assert!(out.contains("agente #1 creado"), "{out}");
+    assert!(out.contains("agente allegro creado"), "{out}");
     assert!(
         stop_daemon(&folder.join(".symphony")).status.success(),
         "daemon stop"

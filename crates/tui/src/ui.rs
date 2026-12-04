@@ -1426,13 +1426,19 @@ fn agents_sidebar(app: &App, f: &mut Frame, area: Rect) {
             name
         });
         let model = a["model_id"].as_str().unwrap_or("—");
-        lines.push(Line::from(dim(format!("    {}", truncate(model, width.saturating_sub(4))))));
+        lines.push(Line::from(dim(format!(
+            "    {}",
+            truncate(model, width.saturating_sub(4))
+        ))));
         lines.push(Line::from(dim(format!(
             "    {}",
             truncate(&text(&a["task_title"]), width.saturating_sub(4))
         ))));
         if state == "FAILED" {
-            lines.push(Line::from(colored("    falló: /agente para ver", state_color(&state))));
+            lines.push(Line::from(colored(
+                "    falló: /agente para ver",
+                state_color(&state),
+            )));
         }
     }
     let mut foot = Vec::new();
@@ -1451,9 +1457,10 @@ fn agents_sidebar(app: &App, f: &mut Frame, area: Rect) {
     let [top, bottom] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(foot_h)]).areas(area);
     f.render_widget(
-        Paragraph::new(lines).block(boxed(&format!("Agentes ({})", live.len())).title_bottom(
-            Line::from(dim(" ^↑↓ elige · ^O abre ")).right_aligned(),
-        )),
+        Paragraph::new(lines).block(
+            boxed(&format!("Agentes ({})", live.len()))
+                .title_bottom(Line::from(dim(" ^↑↓ elige · ^O abre ")).right_aligned()),
+        ),
         top,
     );
     f.render_widget(Paragraph::new(foot), bottom);

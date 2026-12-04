@@ -87,7 +87,9 @@ impl Runtime {
 }
 
 fn keeps_its_memory(c: &rusqlite::Connection, agent: AgentId) -> bool {
-    let Ok(a) = repo::get_agent(c, agent) else { return true };
+    let Ok(a) = repo::get_agent(c, agent) else {
+        return true;
+    };
     let chat = repo::get_task(c, a.task_id).map_or(true, |t| t.code == repo::CHAT_TASK_CODE);
     let planner = a
         .worktree_id
@@ -130,7 +132,13 @@ fn commit_subjects(root: &Path, base: &str, branch: &str) -> Vec<String> {
     std::process::Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["log", "--format=%s", "-n", "5", &format!("{base}..{branch}")])
+        .args([
+            "log",
+            "--format=%s",
+            "-n",
+            "5",
+            &format!("{base}..{branch}"),
+        ])
         .output()
         .ok()
         .filter(|o| o.status.success())

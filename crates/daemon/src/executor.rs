@@ -450,6 +450,9 @@ impl Runtime {
                     .to_string(),
             ),
         ];
+        if !self.task_is_chat(l.task_id) {
+            env.push((symphony_adapter_common::ENV_LEAN.into(), "1".into()));
+        }
         // Harness de Symphony (ADR-0019): el modelo trabaja con las herramientas del broker.
         let harness =
             symphony_core::load_or_create(&symphony_core::SymphonyHome::user_for(&self.home))

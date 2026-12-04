@@ -13,6 +13,8 @@ use symphony_core::FailureType;
 fn adapter() -> AntigravityAdapter {
     AntigravityAdapter {
         binary: Some(std::env::current_exe().unwrap()),
+        // Sin caché real ni lanzamientos: la lista fija.
+        models_cache: Some(std::env::temp_dir().join("symphony-sin-cache/agy-models.txt")),
         ..AntigravityAdapter::default()
     }
 }
@@ -350,4 +352,17 @@ fn internal_env_vars_are_not_passed_to_spec() {
     assert!(!spec.env.iter().any(|(k, _)| k == "SYMPHONY_MCP_EXTRA"));
     assert!(!spec.env.iter().any(|(k, _)| k == "SYMPHONY_PLUGIN_DIR"));
     assert!(spec.env.iter().any(|(k, _)| k == "SYMPHONY_AGENT_ID"));
+}
+
+#[test]
+fn parses_agy_models_and_skips_orchestrators() {
+    let out = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-pro-orchestrator\tOrchestrator\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n";
+    let ids: Vec<String> = symphony_adapter_antigravity::parse_models(out)
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(
+        ids,
+        ["google/gemini-4-neon-high", "anthropic/claude-opus-5-5-low"]
+    );
 }
