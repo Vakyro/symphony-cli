@@ -374,6 +374,8 @@ pub async fn serve(home: &Path, shutdown: CancellationToken) -> Result<(), Daemo
         decision_model
             .map(|m| Arc::new(m) as Arc<dyn symphony_decision::DecisionModel + Send + Sync>),
     );
+    // ADR-0025: con `autostart` el daemon levanta el puente de Laya y lo detiene al apagarse.
+    let _bridge = crate::bridge::start(&decision_cfg, user.root());
     runtime.watch_active_projects();
     let reclaim = runtime.clone();
     tokio::spawn(async move { reclaim.reclaim_disk(true).await });
@@ -749,6 +751,9 @@ async fn dispatch(req: Request, state: &State) -> Response {
             chat_merge(req, state).await
         }
         "batch.create" => batch_create(req, state).await,
+        "orchester.plan" => orchester_plan(req, state).await,
+        "orchester.status" => orchester_status(req, state).await,
+        "orchester.launch" => orchester_launch(req, state).await,
         "batch.status" => batch_status(req, state),
         "batch.integrate" => batch_integrate(req, state).await,
         "validation.run" => validation_run(req, state).await,
@@ -845,6 +850,7 @@ async fn agent_create(req: Request, state: &State) -> Response {
         chat: p.get("chat").and_then(Value::as_bool).unwrap_or(false),
         depends_on,
         review: false,
+        plan_only: false,
     };
 
     // En su propia tarea: si el request vence (REQUEST_TIMEOUT), la creación
@@ -3020,6 +3026,7 @@ async fn batch_create(req: Request, state: &State) -> Response {
         max_parallel,
         failover: symphony_core::FailoverPolicy::Any,
         context_mode: symphony_core::ContextMode::Balanced,
+        delegations: Default::default(),
     };
     let runtime = state.runtime.clone();
     let created = tokio::spawn(async move { runtime.batch_create(request).await }).await;
@@ -3040,6 +3047,162 @@ async fn batch_create(req: Request, state: &State) -> Response {
         ),
         Ok(Err(e)) => Response::error(req.id, "batch_error", e),
         Err(e) => Response::error(req.id, "batch_error", e.to_string()),
+    }
+}
+
+// --- /orchester (P19.S5) -------------------------------------------------------------
+
+fn project_root_of(p: &Value) -> PathBuf {
+    match p.get("project_root").and_then(Value::as_str) {
+        Some(r) => PathBuf::from(r),
+        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    }
+}
+
+fn effort_of(p: &Value) -> Result<Option<crate::delegation::Effort>, String> {
+    match p.get("effort").and_then(Value::as_str) {
+        None => Ok(None),
+        Some(e) => crate::delegation::Effort::parse(e)
+            .map(Some)
+            .ok_or_else(|| format!("`effort` debe ser barato, producido o razonado (llegó «{e}»)")),
+    }
+}
+
+/// Crea el planeador que escribe el plan; no ejecuta nada hasta `orchester.launch`.
+async fn orchester_plan(req: Request, state: &State) -> Response {
+    let p = &req.params;
+    let Some(message) = p
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|m| !m.trim().is_empty())
+    else {
+        return Response::error(req.id, "invalid_params", "falta `message` (qué orquestar)");
+    };
+    let (root, message) = (project_root_of(p), message.trim().to_string());
+    let profile = p.get("profile").and_then(Value::as_str).map(str::to_string);
+    let runtime = state.runtime.clone();
+    match tokio::spawn(async move { runtime.orchester_plan(root, message, profile).await }).await {
+        Ok(Ok(c)) => Response::ok(
+            req.id,
+            json!({
+                "agent_id": c.agent_id.to_string(),
+                "task_code": c.task_code,
+                "state": c.state.as_str(),
+                "model": c.run.as_ref().map(|(_, m)| m),
+            }),
+        ),
+        Ok(Err(e)) => Response::error(req.id, "orchester_error", e.to_string()),
+        Err(e) => Response::error(req.id, "orchester_error", e.to_string()),
+    }
+}
+
+/// Estado del planeador; con `delegate: true` y el plan listo, también la delegación por tarea.
+async fn orchester_status(req: Request, state: &State) -> Response {
+    let agent = match resolve_agent_id(state, &req.params) {
+        Ok(a) => a,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
+    };
+    let effort = match effort_of(&req.params) {
+        Ok(e) => e,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
+    };
+    let st = match state.runtime.orchester_status(agent) {
+        Ok(s) => s,
+        Err(e) => return Response::error(req.id, "orchester_error", e),
+    };
+    let mut out = json!({
+        "agent_id": agent.to_string(),
+        "state": st.state,
+        "reason": st.reason,
+        "ready": st.ready,
+        "error": st.error,
+    });
+    if let Some(plan) = &st.plan {
+        out["plan"] = json!({
+            "title": plan.title,
+            "text": st.text,
+            "phases": plan.phases.iter().map(|ph| json!({
+                "title": ph.title,
+                "verify": ph.verify,
+                "tasks": ph.tasks.iter().map(|t| json!({
+                    "id": t.id,
+                    "text": t.text,
+                    "needs": t.needs,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        });
+    }
+    let delegate = req
+        .params
+        .get("delegate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if st.ready && delegate {
+        match state.runtime.orchester_delegation(agent, effort).await {
+            Ok((plan, delegations)) => {
+                out["delegations"] = Value::Array(
+                    crate::batch::plan_tasks(&plan)
+                        .iter()
+                        .filter_map(|(id, _)| {
+                            delegations
+                                .get(id)
+                                .map(|d| crate::orchester::delegation_json(id, d))
+                        })
+                        .collect(),
+                );
+            }
+            Err(e) => return Response::error(req.id, "orchester_error", e),
+        }
+    }
+    Response::ok(req.id, out)
+}
+
+/// Lanza el lote del plan aprobado, con la delegación que el usuario vio.
+async fn orchester_launch(req: Request, state: &State) -> Response {
+    let agent = match resolve_agent_id(state, &req.params) {
+        Ok(a) => a,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
+    };
+    let p = &req.params;
+    let effort = match effort_of(p) {
+        Ok(e) => e,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
+    };
+    let delegations =
+        match crate::orchester::parse_delegations(p.get("delegations").unwrap_or(&Value::Null)) {
+            Ok(d) => d,
+            Err(e) => return Response::error(req.id, "invalid_params", e),
+        };
+    let title = p.get("title").and_then(Value::as_str).map(str::to_string);
+    let max_parallel = p
+        .get("max_parallel")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok());
+    let root = project_root_of(p);
+    let runtime = state.runtime.clone();
+    let launched = tokio::spawn(async move {
+        runtime
+            .orchester_launch(agent, root, title, delegations, effort, max_parallel)
+            .await
+    })
+    .await;
+    match launched {
+        Ok(Ok(b)) => Response::ok(
+            req.id,
+            json!({
+                "milestone": b.milestone.to_string(),
+                "parallel": b.parallel,
+                "agents": b.agents.iter().map(|a| json!({
+                    "id": a.id,
+                    "agent_id": a.agent_id.to_string(),
+                    "task_code": a.task_code,
+                    "state": a.state.as_str(),
+                    "depends_on": a.depends_on,
+                })).collect::<Vec<_>>(),
+            }),
+        ),
+        Ok(Err(e)) => Response::error(req.id, "orchester_error", e),
+        Err(e) => Response::error(req.id, "orchester_error", e.to_string()),
     }
 }
 

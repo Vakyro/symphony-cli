@@ -10,6 +10,7 @@ use symphony_core::{AgentId, AgentState, ContextMode, FailoverPolicy, MilestoneI
 use symphony_scheduler::{Plan, agent_concurrency};
 use symphony_store::{deps, merge as store, repo};
 
+use crate::delegation::Delegation;
 use crate::runtime::{CreateAgent, Execution, Runtime, now_ms};
 
 /// Tope por defecto de agentes simultáneos de un lote.
@@ -25,6 +26,9 @@ pub struct BatchRequest {
     pub max_parallel: Option<usize>,
     pub failover: FailoverPolicy,
     pub context_mode: ContextMode,
+    /// Profile y esfuerzo por tarea (P19.S4), por id de tarea del plan. Las tareas que no
+    /// aparecen usan `execution`.
+    pub delegations: HashMap<String, Delegation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +55,12 @@ struct Node {
     phase: String,
     verify: Option<String>,
     needs: Vec<String>,
+}
+
+/// `(id, texto)` de cada tarea de un plan, con los mismos ids que usa el lote (los del plan o
+/// `f<fase>t<tarea>`). Es lo que se delega y lo que el usuario ve antes de aprobar.
+pub fn plan_tasks(plan: &Plan) -> Vec<(String, String)> {
+    nodes_of(plan).into_iter().map(|n| (n.id, n.text)).collect()
 }
 
 fn nodes_of(plan: &Plan) -> Vec<Node> {
@@ -269,18 +279,27 @@ impl Runtime {
             if let Some(v) = &n.verify {
                 description.push_str(&format!("\nVerifica con: {v}"));
             }
+            let delegation = req.delegations.get(&n.id);
+            if let Some(d) = delegation {
+                description.push_str(&format!("\n{}", d.effort.instruction()));
+            }
+            let execution = delegation.map_or_else(
+                || req.execution.clone(),
+                |d| Execution::Profile(d.profile.clone()),
+            );
             let created = self
                 .create_agent(CreateAgent {
                     project_root: req.project_root.clone(),
                     title: n.text.clone(),
                     description: Some(description),
-                    execution: req.execution.clone(),
+                    execution,
                     failover: req.failover,
                     context_mode: req.context_mode,
                     priority: 0,
                     chat: false,
                     depends_on: depends_on.clone(),
                     review: false,
+                    plan_only: false,
                 })
                 .await
                 .map_err(|e| format!("no se pudo crear `{}`: {e}", n.id))?;

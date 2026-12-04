@@ -171,4 +171,4 @@ If a test leaves an orphaned `symphonyd.exe`, the next build fails with "Acceso 
 
 - Spec: [`docs/spec/idea.md`](docs/spec/idea.md) (vision), [`docs/spec/symphony_database.md`](docs/spec/symphony_database.md) (schema), [`docs/spec/Symphony_CLI_User_Flow_and_Views.html`](docs/spec/Symphony_CLI_User_Flow_and_Views.html) (views, journeys A–F), [`docs/spec/Symphony_CLI_Ideal_Technology_Stack.md`](docs/spec/Symphony_CLI_Ideal_Technology_Stack.md) (stack, §58 deps)
 - Usage: [`QUICKSTART.md`](QUICKSTART.md) (install, providers and their permission limits)
-- ADRs: [`docs/adr/`](docs/adr/) — 0001–0024; [ADR-0024: modelo de decisión](docs/adr/0024-modelo-de-decision.md) (P19.S1).
+- ADRs: [`docs/adr/`](docs/adr/) — 0001–0025; [ADR-0024: modelo de decisión](docs/adr/0024-modelo-de-decision.md) (P19.S1); [ADR-0025: autoarranque del servidor de decisión](docs/adr/0025-autoarranque-del-servidor-de-decision.md) (puente de Laya, `examples/laya-bridge/`).

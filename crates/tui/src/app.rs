@@ -167,6 +167,10 @@ pub enum Req {
     /// Resolver la sugerencia de modelo pendiente (cambiar, mantener, no sugerir).
     SuggestionResolve,
     /// 37: `git.branches`, `git.checkout` y `git.delete_branch` (P17.S6).
+    /// `/orchester` (P19.S5): planeador, estado del plan y lanzamiento del lote aprobado.
+    OrchesterPlan,
+    OrchesterStatus,
+    OrchesterLaunch,
     GitBranches,
     GitCheckout,
     GitDelete,
@@ -695,6 +699,8 @@ pub struct App {
     /// El último preflight chat → `main` quedó listo y con revisión aprobada: la siguiente
     /// `Ctrl+G` integra. Cualquier otra tecla lo desarma.
     pub chat_merge_armed: bool,
+    /// `/orchester` en curso en el chat: planeando o con el plan listo para aprobar.
+    pub orchester: Option<crate::orchester::Flow>,
     pub now_ms: i64,
     pub connected: bool,
     pub quit: bool,
@@ -783,6 +789,7 @@ impl App {
             notice_at: 0,
             milestone_input: None,
             chat_merge_armed: false,
+            orchester: None,
             mouse: true,
             chat_max: std::cell::Cell::new(u16::MAX),
             command: None,
@@ -1118,6 +1125,13 @@ impl App {
                         json!({ "project_root": self.root() }),
                     ));
                 }
+                if let Some(crate::orchester::Flow::Planning { agent }) = &self.orchester {
+                    calls.push(call(
+                        Req::OrchesterStatus,
+                        "orchester.status",
+                        json!({ "agent": agent, "project_root": self.root(), "delegate": true }),
+                    ));
+                }
                 if self.models.is_empty() {
                     calls.push(call(Req::Models, "models.list", json!({})));
                 }
@@ -1338,6 +1352,34 @@ impl App {
                 self.chat = Some(AgentView::new(id.to_string()));
                 self.info("Chat iniciado en la rama symphony/chat.");
                 return self.chat_calls();
+            }
+            Req::OrchesterPlan => {
+                if let Some(id) = v["agent_id"].as_str() {
+                    self.orchester = Some(crate::orchester::Flow::Planning {
+                        agent: id.to_string(),
+                    });
+                    self.info(format!(
+                        "Planeador {} escribiendo el plan…",
+                        v["task_code"].as_str().unwrap_or("?")
+                    ));
+                }
+            }
+            Req::OrchesterStatus => {
+                if let Some(e) = v["error"].as_str() {
+                    self.orchester = None;
+                    self.error(format!("El planeador falló: {e}"));
+                } else if v["ready"].as_bool() == Some(true)
+                    && let Some(crate::orchester::Flow::Planning { agent }) = self.orchester.clone()
+                {
+                    self.orchester = Some(crate::orchester::Flow::Review { agent, status: v });
+                    self.info("Plan listo: Enter lanza los agentes · Esc lo descarta.");
+                }
+            }
+            Req::OrchesterLaunch => {
+                self.orchester = None;
+                let n = v["agents"].as_array().map_or(0, Vec::len);
+                self.info(format!("Lote lanzado: {n} agentes."));
+                return self.refresh();
             }
             Req::Recovery => self.recovery = list("items"),
             Req::ContextInspect => self.ctx_overview = Some(v.clone()),
@@ -1566,6 +1608,17 @@ impl App {
             // FLOW §6: sin proveedores elegibles → Provider Setup sin perder la tarea.
             // `config.ui` es opcional: si falla, la mascota queda según el entorno.
             (Req::UiConfig, _) => Vec::new(),
+            // `/orchester` (P19.S5): si el planeador no arranca o falla, se sale del flujo; si falla
+            // el lanzamiento, el plan sigue a la vista para reintentar o descartar.
+            (Req::OrchesterPlan | Req::OrchesterStatus, _) => {
+                self.orchester = None;
+                self.error(f.message);
+                Vec::new()
+            }
+            (Req::OrchesterLaunch, _) => {
+                self.error(f.message);
+                Vec::new()
+            }
             (Req::Create, "no_eligible_provider") => {
                 self.error(format!(
                     "{} Habilita un proveedor y vuelve: la tarea sigue escrita.",
@@ -1850,6 +1903,11 @@ impl App {
     fn chat_key(&mut self, key: KeyEvent) -> Vec<Call> {
         // Integrar a `main` pide dos veces Ctrl+G seguidas, sin otra tecla en medio.
         let armed = std::mem::take(&mut self.chat_merge_armed);
+        if !key.modifiers.contains(KeyModifiers::CONTROL)
+            && let Some(calls) = self.orchester_key(key)
+        {
+            return calls;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if key.code == KeyCode::Char('g') {
                 let root = self.root().to_string();
@@ -1982,6 +2040,9 @@ impl App {
         if text.is_empty() {
             return Vec::new();
         }
+        if let Some(task) = crate::orchester::parse_command(&text) {
+            return self.orchester_start(task.to_string());
+        }
         let model = self.chat_model.clone();
         let next = match &self.chat {
             None => {
@@ -2017,6 +2078,58 @@ impl App {
         self.chat_input.clear();
         self.chat_scroll = 0;
         vec![next]
+    }
+
+    /// `/orchester <qué>` (P19.S5): un planeador escribe el plan; no se ejecuta nada hasta que el
+    /// usuario lo apruebe con Enter.
+    fn orchester_start(&mut self, task: String) -> Vec<Call> {
+        if task.is_empty() {
+            self.error("Uso: /orchester <qué orquestar>");
+            return Vec::new();
+        }
+        if self.orchester.is_some() {
+            self.error("Ya hay un /orchester en curso: Enter lo lanza (con el plan listo) o Esc lo descarta.");
+            return Vec::new();
+        }
+        self.chat_input.clear();
+        self.info("Planeando… no se ejecuta nada hasta que apruebes el plan.");
+        vec![call(
+            Req::OrchesterPlan,
+            "orchester.plan",
+            json!({ "project_root": self.root(), "message": task }),
+        )]
+    }
+
+    /// Teclas del `/orchester` en curso: Esc lo descarta; Enter (con el cuadro vacío) lanza el
+    /// plan aprobado. `None` si la tecla no es de este flujo.
+    fn orchester_key(&mut self, key: KeyEvent) -> Option<Vec<Call>> {
+        let flow = self.orchester.clone()?;
+        match key.code {
+            KeyCode::Esc => {
+                self.orchester = None;
+                self.info("Orchester descartado: no se lanzó nada.");
+                Some(Vec::new())
+            }
+            KeyCode::Enter if self.chat_input.trim().is_empty() => match flow {
+                crate::orchester::Flow::Review { agent, status } => {
+                    self.info("Lanzando el lote…");
+                    Some(vec![call(
+                        Req::OrchesterLaunch,
+                        "orchester.launch",
+                        json!({
+                            "agent": agent,
+                            "project_root": self.root(),
+                            "delegations": status["delegations"],
+                        }),
+                    )])
+                }
+                crate::orchester::Flow::Planning { .. } => {
+                    self.info("El planeador todavía está escribiendo el plan.");
+                    Some(Vec::new())
+                }
+            },
+            _ => None,
+        }
     }
 
     fn home_key(&mut self, key: KeyEvent) -> Vec<Call> {

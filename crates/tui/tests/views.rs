@@ -2458,3 +2458,103 @@ fn the_global_view_reloads_with_r() {
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.screen, Screen::Home);
 }
+
+// --- P19.S5: /orchester en el chat ---------------------------------------------------------
+
+#[test]
+fn orchester_plans_waits_for_approval_and_launches_what_was_shown() {
+    let mut app = chat_app();
+    type_text(&mut app, "/orchester arregla el scheduler");
+    let calls = press(&mut app, KeyCode::Enter);
+    assert_eq!(methods(&calls), ["orchester.plan"]);
+    assert_eq!(calls[0].params["message"], "arregla el scheduler");
+    assert!(app.chat_input.is_empty());
+
+    ok(
+        &mut app,
+        Req::OrchesterPlan,
+        json!({ "agent_id": "01PLAN", "task_code": "T-7" }),
+    );
+    assert!(draw(&app).contains("planeador está escribiendo"));
+    // Con el plan sin terminar, Enter no lanza nada.
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+
+    ok(
+        &mut app,
+        Req::OrchesterStatus,
+        json!({
+            "ready": true,
+            "state": "COMPLETED",
+            "plan": { "title": "orquestado", "phases": [{
+                "title": "base",
+                "tasks": [{ "id": "A1", "text": "Depura el scheduler", "needs": [] }]
+            }]},
+            "delegations": [{ "id": "A1", "profile": "@best-reasoning", "effort": "razonado",
+                              "confidence": 0.95, "by_model": true, "confirm": false }]
+        }),
+    );
+    let screen = draw(&app);
+    assert!(
+        screen.contains("plan listo para aprobar") && screen.contains("@best-reasoning"),
+        "{screen}"
+    );
+
+    // Aprobar lanza exactamente la delegación que se mostró.
+    let calls = press(&mut app, KeyCode::Enter);
+    assert_eq!(methods(&calls), ["orchester.launch"]);
+    assert_eq!(calls[0].params["agent"], "01PLAN");
+    assert_eq!(
+        calls[0].params["delegations"][0]["profile"],
+        "@best-reasoning"
+    );
+    ok(
+        &mut app,
+        Req::OrchesterLaunch,
+        json!({ "agents": [{}, {}] }),
+    );
+    assert!(app.orchester.is_none());
+}
+
+#[test]
+fn orchester_esc_discards_the_plan_and_an_empty_command_asks_for_a_task() {
+    let mut app = chat_app();
+    type_text(&mut app, "/orchester");
+    // Sin tarea no se pide nada al daemon.
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(matches!(app.notice, Some(Notice::Error(_))));
+
+    app.chat_input.clear();
+    type_text(&mut app, "/orchester algo");
+    press(&mut app, KeyCode::Enter);
+    ok(
+        &mut app,
+        Req::OrchesterPlan,
+        json!({ "agent_id": "01PLAN" }),
+    );
+    assert!(app.orchester.is_some());
+    // Un segundo /orchester mientras hay uno en curso se rechaza.
+    type_text(&mut app, "/orchester otro");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    app.chat_input.clear();
+    assert!(press(&mut app, KeyCode::Esc).is_empty());
+    assert!(app.orchester.is_none());
+}
+
+#[test]
+fn orchester_planner_failure_leaves_the_flow() {
+    let mut app = chat_app();
+    type_text(&mut app, "/orchester algo");
+    press(&mut app, KeyCode::Enter);
+    ok(
+        &mut app,
+        Req::OrchesterPlan,
+        json!({ "agent_id": "01PLAN" }),
+    );
+    ok(
+        &mut app,
+        Req::OrchesterStatus,
+        json!({ "ready": false, "state": "FAILED", "error": "sin cuota" }),
+    );
+    assert!(app.orchester.is_none());
+    assert!(matches!(app.notice, Some(Notice::Error(ref m)) if m.contains("sin cuota")));
+}

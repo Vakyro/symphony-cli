@@ -50,6 +50,9 @@ pub struct CreateAgent {
     pub depends_on: Vec<String>,
     /// Es la tarea de un review agent (`kind = REVIEW`): no planifica por fases.
     pub review: bool,
+    /// Solo planifica (`/orchester`, P19.S5): escribe el plan y termina su turno sin ejecutar
+    /// ninguna fase; el plan se muestra al usuario y se lanza solo si lo aprueba.
+    pub plan_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -943,6 +946,16 @@ impl Runtime {
         // 6. Lanzar el executor con el modelo exacto.
         if let (Some(run_id), Some((model, adapter))) = (run_id, executor) {
             created.run = Some((run_id, model.model_id.clone()));
+            let prompt = if req.plan_only {
+                crate::plan::mark_plan_only(&wt_path, task_id);
+                crate::plan::plan_only_prompt(
+                    &objective,
+                    task_id,
+                    self.plan_config().min_tasks_per_phase,
+                )
+            } else {
+                self.planned_prompt(task_id, req.chat || req.review, &objective)
+            };
             let launch = Launch {
                 adapter,
                 project_id,
@@ -953,7 +966,7 @@ impl Runtime {
                 model_id: model.model_id.clone(),
                 worktree: wt_path,
                 cli_model: model.cli_model_id,
-                prompt: self.planned_prompt(task_id, req.chat || req.review, &objective),
+                prompt,
                 resume_session: None,
             };
             if let Err(reason) = self.launch(launch).await {

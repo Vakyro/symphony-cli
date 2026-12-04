@@ -2,6 +2,7 @@ mod client;
 mod harness;
 mod hook;
 mod mcp;
+mod orchester;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -163,6 +164,23 @@ enum Cmd {
         /// Profile del revisor (por defecto `@review`).
         #[arg(long, conflicts_with = "model")]
         profile: Option<String>,
+    },
+    /// Orquesta una tarea grande: un planeador escribe el plan, lo apruebas y se lanza un lote.
+    Orchester {
+        /// Qué orquestar.
+        message: String,
+        /// Esfuerzo para todas las tareas: barato, producido o razonado (por defecto, por tarea).
+        #[arg(long)]
+        effort: Option<String>,
+        /// Profile del planeador (por defecto `@best-reasoning`).
+        #[arg(long)]
+        profile: Option<String>,
+        /// Lanza sin pedir confirmación.
+        #[arg(short, long)]
+        yes: bool,
+        /// Agentes simultáneos como máximo.
+        #[arg(long)]
+        max_parallel: Option<usize>,
     },
     /// El chat general del proyecto (la rama `symphony/chat`).
     Chat {
@@ -878,6 +896,27 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
                  (aparece en la vista del agente y en `symphony chat merge`).",
                 res["reviewer_agent_id"].as_str().unwrap_or("?")
             );
+        }
+        Some(Cmd::Orchester {
+            message,
+            effort,
+            profile,
+            yes,
+            max_parallel,
+        }) => {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            orchester::run(
+                home,
+                cwd,
+                orchester::Options {
+                    message,
+                    effort,
+                    profile,
+                    yes,
+                    max_parallel,
+                },
+            )
+            .await?;
         }
         Some(Cmd::Fact { action }) => {
             let cwd_str = std::env::current_dir()

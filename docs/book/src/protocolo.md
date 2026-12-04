@@ -174,6 +174,9 @@ La siguiente tabla recoge **todos los métodos IPC implementados en la tabla de 
 | `batch.create` | — | `tasks`, `strategy` | Crea un lote coordinado de tareas múltiples con dependencias para ejecución paralela. |
 | `batch.status` | — | `batch_id` | Consulta el avance general de un lote de tareas, sus agentes asignados y métricas de ejecución. |
 | `batch.integrate` | — | `batch_id` | Ejecuta la integración secuencial y ordenada de todas las ramas generadas por las tareas completadas de un lote. |
+| `orchester.plan` | — | `project_root`, `message`, `profile` *(opcional)* | Crea el agente planeador de `/orchester` (P19.S5): solo escribe el plan por fases con tareas e ids, sin ejecutar nada. Devuelve `agent_id`, `task_code` y el modelo elegido. |
+| `orchester.status` | — | `agent`, `delegate` *(opcional)*, `effort` *(opcional: `barato`, `producido`, `razonado`)* | Estado del planeador. Con el plan listo (`ready`) devuelve el plan; con `delegate: true`, también el profile, el esfuerzo y la confianza que el modelo de decisión (o el clasificador determinista) asigna a cada tarea. |
+| `orchester.launch` | — | `agent`, `delegations` *(las que se mostraron)*, `effort`, `max_parallel`, `title` | Lanza el lote del plan aprobado: un agente por tarea con el profile de su delegación y respetando `needs`. Responde como `batch.create`. |
 | `validation.run` | — | `agent`, `tier` | Dispara la ejecución de la suite de validación en el nivel especificado (compilación, linters, pruebas unitarias o pruebas completas). |
 | `validation.get` | — | `validation_id` | Recupera el estado, registros y veredicto resultante de una ejecución de validación. |
 | `task.list` | — | `project_root` *(opcional)* | Lista las tareas registradas en el proyecto y su estado en el flujo (`BACKLOG`, `READY`, `RUNNING`, `DONE`, `FAILED`, etc.). |

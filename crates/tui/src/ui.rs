@@ -1208,6 +1208,35 @@ fn working_line(app: &App, view: &AgentView) -> Line<'static> {
     ])
 }
 
+/// `/orchester` (P19.S5): aviso mientras el planeador escribe, y el plan con su delegación
+/// cuando está listo para aprobar.
+fn orchester_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    use crate::orchester::{Flow, render_plan};
+    let mut out = Vec::new();
+    match &app.orchester {
+        None => {}
+        Some(Flow::Planning { .. }) => {
+            out.push(Line::from(vec![
+                bold("/orchester  "),
+                dim("el planeador está escribiendo el plan; no se ejecuta nada todavía (Esc descarta)."),
+            ]));
+        }
+        Some(Flow::Review { status, .. }) => {
+            out.push(Line::from(bold("/orchester  plan listo para aprobar")));
+            for raw in render_plan(status).lines() {
+                for part in wrap(raw, width.max(10)) {
+                    out.push(Line::from(part));
+                }
+            }
+            out.push(Line::from(colored(
+                "Enter lanza los agentes · Esc descarta".to_string(),
+                current_theme().brand,
+            )));
+        }
+    }
+    out
+}
+
 fn chat(app: &App, f: &mut Frame, area: Rect) {
     let view = app.chat.as_ref();
     let state = view.map_or("", |v| v.state()).to_string();
@@ -1268,6 +1297,7 @@ fn chat(app: &App, f: &mut Frame, area: Rect) {
         "^T cambiar · ^K mantener · ^N no sugerir más",
         inner_w,
     ));
+    lines.extend(orchester_lines(app, inner_w));
     if let Some(v) = view.filter(|v| v.state() == "RUNNING") {
         // Con texto parcial, el texto mismo es la señal de trabajo.
         if v.partial.is_empty() {

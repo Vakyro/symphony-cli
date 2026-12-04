@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Estado | EN CURSO; S1–S2 implementados, S6 (lista de paridad) completado |
+| Estado | EN CURSO; S1–S5 implementados (S3 sin cambios), S6 con la lista de paridad hecha y sus huecos abiertos, S7 pendiente |
 | Rama | symphony/48d7hajp/agent-110 (worktree aislado asignado) |
 | Inicio / cierre | 2026-10-31 / pendiente |
 | Agentes que trabajaron | codex/gpt-6 (S1, ADR e implementación) · kimi-cli/kimi (S2) · antigravity/gemini-4-argon (S6) |
@@ -10,6 +10,52 @@
 | Docs usados | PLAN §0–§7 y P19, ROADMAP-2026-10-29 § P19.S1–S2 y S6, ADR-0024, CONSTRAINTS, STACK §58 |
 
 ## Pasos
+
+### P19.S4 · Delegación y *effort* — ✅ (2026-11-09, claude-code)
+
+- **Qué se hizo:** `crates/daemon/src/delegation.rs`. Por tarea se pregunta una sola vez al modelo
+  de decisión: tipo de trabajo (`Choice` entre `@code/@reasoning/@fast/@docs`) y esfuerzo
+  (`Score` de 3 niveles: barato, producido, razonado). Cada respuesta pasa por la cascada de
+  ADR-0024 **por separado**: confianza > 0.9 se usa; 0.6–0.9 se usa pero queda marcada «a
+  confirmar» (el usuario la ve en el plan que aprueba); < 0.6, sin backend o con error decide el
+  clasificador determinista (`automatic_profile` + `deterministic_effort`). Si el modelo falla una
+  vez, el resto del plan va directo al determinista (no se espera N timeouts).
+- **Profile resultante** (`profile_for`): barato → `@cheap`; razonado → `@best-reasoning`; producido
+  → por tipo (`@best-coding`, `@reasoning`, `@fastest`, `@docs`). El effort pedido por el usuario
+  manda sobre el del modelo.
+- **El effort también cambia cómo trabaja el agente**, no solo con qué modelo: la descripción de la
+  tarea lleva una línea de instrucción por nivel.
+- **Lote:** `BatchRequest.delegations` (por id de tarea del plan); sin entrada, la tarea usa
+  `execution` como antes. `batch::plan_tasks` da los mismos ids que usa el lote.
+- **Verificación:** 6 pruebas de `delegation::tests` (parseo, extremos, determinista, confianza
+  alta/media/baja, effort forzado, modelo caído).
+- **Nota (comportamiento previo, no cambia):** un agente dependiente resuelve su profile cuando
+  arranca (`switch_to_profile`) y queda como `EXACT`; el `requested_profile_id` solo se ve mientras
+  espera.
+
+### P19.S5 · `/orchester` — ✅ (2026-11-09, claude-code)
+
+- **Flujo:** `orchester.plan` crea un planeador (`@best-reasoning`, S3) con `plan_only`: su prompt
+  (`plan::plan_only_prompt`) le pide SOLO escribir el plan con ids `[A1]` y `(needs: ...)`, y no
+  ejecutar ni abrir fases; una marca `<task>.only` junto al plan evita que `advance_plan` lo avance
+  o lo borre. `orchester.status` lee el plan (válido) y, con `delegate`, la delegación de S4.
+  `orchester.launch` crea el lote con **la delegación que el usuario vio**. Sin aprobación no se
+  lanza nada (ROADMAP S5).
+- **Superficies:** `symphony orchester "<qué>" [--effort] [--profile] [-y] [--max-parallel]` (CLI) y
+  `/orchester <qué>` en el chat de la TUI (Enter lanza, Esc descarta). Es el primer `/comando`
+  que el chat intercepta; el resto del hueco S6 (#3) sigue abierto.
+- **Archivos:** `crates/daemon/src/{orchester,delegation}.rs`, handlers en `server.rs`,
+  `plan.rs` (`plan_only_*`), `batch.rs`, `crates/cli/src/orchester.rs`,
+  `crates/tui/src/orchester.rs`, `app.rs`, `ui.rs`; `CreateAgent.plan_only`.
+- **Verificación:** L2 con fake-agents de punta a punta (`orchester_plans_without_running_then_launches_the_batch_with_its_delegation`,
+  `orchester_refuses_to_launch_an_unfinished_plan`), 3 pruebas de TUI y 4 de CLI/daemon.
+
+### P19.S1 (enmienda) · Autoarranque de Laya — ✅ (2026-11-09, claude-code)
+
+ADR-0025. `[decision] autostart = true` hace que `symphonyd` lance el puente
+(`examples/laya-bridge/laya_bridge.py`, incluido en el binario) y lo detenga al apagarse; si el
+puerto ya responde no lanza otro. Un checkpoint (`multilingual`) y `max_loaded=1`: ~1.7 GB en vez
+de ~4.9 GB. Verificado con Laya real: ~0.4 s por decisión en CPU.
 
 ### P19.S1 · Modelo de decisión — ✅
 

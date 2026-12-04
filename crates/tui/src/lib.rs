@@ -8,6 +8,7 @@ pub mod heatmap;
 pub mod io;
 pub mod markers;
 pub mod mascot;
+pub mod orchester;
 pub mod plan;
 pub mod processes;
 pub mod theme;

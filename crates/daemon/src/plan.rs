@@ -86,6 +86,51 @@ pub fn planning_prompt(objective: &str, task: TaskId, min_tasks: u32) -> String 
     )
 }
 
+/// Marca de un planeador que solo planifica (`/orchester`): junto al plan, fuera de git.
+fn plan_only_marker(worktree: &Path, task: TaskId) -> PathBuf {
+    plan_file(worktree, task).with_extension("only")
+}
+
+pub fn mark_plan_only(worktree: &Path, task: TaskId) {
+    let marker = plan_only_marker(worktree, task);
+    if let Some(dir) = marker.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(marker, "plan-only");
+}
+
+pub fn is_plan_only(worktree: &Path, task: TaskId) -> bool {
+    plan_only_marker(worktree, task).is_file()
+}
+
+/// El prompt de un planeador que NO ejecuta: solo escribe el plan para que el usuario lo apruebe.
+pub fn plan_only_prompt(objective: &str, task: TaskId, min_tasks: u32) -> String {
+    let path = plan_rel_path(task);
+    [
+        format!("{objective}{INSTRUCTIONS_MARK}Eres el planeador de Symphony: SOLO planificas, no ejecutas nada."),
+        format!("1. Escribe el plan en `{path}` con este formato:"),
+        "```".to_string(),
+        "# Plan: <título corto>".to_string(),
+        "## Fase 1: <objetivo verificable>".to_string(),
+        "Verifica: <comando que prueba la fase>".to_string(),
+        "- [ ] [A1] <tarea concreta, de un solo agente>".to_string(),
+        "- [ ] [A2] <otra tarea> (needs: A1)".to_string(),
+        "## Fase 2: ...".to_string(),
+        "```".to_string(),
+        format!(
+            "Cada tarea lleva un id `[A1]` y, si depende de otra, `(needs: A1)`. Las tareas sin \
+             dependencia entre sí se ejecutarán en paralelo, así que sepáralas bien. Cada fase \
+             agrupa al menos {min_tasks} tareas. Si el proyecto tiene `AGENTS.md`, `CLAUDE.md` o \
+             `docs/`, léelos y síguelos."
+        ),
+        "2. NO modifiques código, NO ejecutes ninguna tarea y NO marques nada como hecho. \
+         Termina tu turno apenas esté escrito el plan: el usuario lo revisará y lo aprobará."
+            .to_string(),
+        "3. Si la tarea es pequeña, basta una fase con una o dos tareas.".to_string(),
+    ]
+    .join("\n")
+}
+
 /// El prompt de una fase nueva: solo lo que esa sesión necesita (ADR-0011 §3).
 pub fn phase_prompt(objective: &str, plan: &Plan, index: usize, task: TaskId) -> String {
     use std::fmt::Write as _;
@@ -312,6 +357,11 @@ impl Runtime {
     pub(crate) async fn advance_plan(&self, l: &Launch) -> bool {
         let cfg = self.plan_config_for(l.project_id);
         if !cfg.enabled || self.task_is_chat(l.task_id) {
+            return false;
+        }
+        // Un planeador de `/orchester` termina con su plan escrito: no se abre ninguna fase ni se
+        // borra el archivo (lo lee `orchester.status`).
+        if is_plan_only(&l.worktree, l.task_id) {
             return false;
         }
         match next_after_run(&l.worktree, l.task_id, &cfg) {

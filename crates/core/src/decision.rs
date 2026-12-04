@@ -16,6 +16,10 @@ pub struct DecisionConfig {
     pub backend: DecisionBackend,
     pub url: String,
     pub timeout_ms: u64,
+    /// Arranca el puente de Laya junto con el daemon (ADR-0025). Apagado por defecto.
+    pub autostart: bool,
+    /// Python con `laya` instalado. Vacío: el venv `~/.symphony/laya-venv`.
+    pub python: String,
 }
 
 impl Default for DecisionConfig {
@@ -24,6 +28,8 @@ impl Default for DecisionConfig {
             backend: DecisionBackend::None,
             url: "http://127.0.0.1:8080/".into(),
             timeout_ms: 1000,
+            autostart: false,
+            python: String::new(),
         }
     }
 }

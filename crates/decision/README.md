@@ -31,7 +31,7 @@ redirecciones. El plazo único incluye conexión, escritura, lectura y validaci�
 Cada operación de socket recibe el tiempo restante, para que una respuesta lenta
 no renueve el timeout.
 
-El servidor debe implementar este contrato; no se presupone compatibilidad
-nativa con Laya. El llamador entrega el resultado a `cascade`: sin backend o
+El servidor debe implementar este contrato; Laya no lo habla de forma nativa.
+El puente `examples/laya-bridge/` traduce entre ambos (proceso aparte, fuera del core). El llamador entrega el resultado a `cascade`: sin backend o
 ante cualquier error devuelve Escalate. La integración con perfiles/router
 corresponde a pasos posteriores de P19.

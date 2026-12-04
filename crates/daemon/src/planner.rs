@@ -10,7 +10,7 @@
 //! `plan::advance_plan` y las dependencias entre tareas las resuelve el reactor de
 //! `dependencies.rs`.
 
-use crate::runtime::{CreateAgent, Created, CreateError, Execution, Runtime};
+use crate::runtime::{CreateAgent, CreateError, Created, Execution, Runtime};
 
 /// Profile con el que se elige el modelo planeador: el mejor razonamiento disponible
 /// (perfiles `@best-*` de P19.S2). Solo entran modelos con créditos: el router los excluye.
@@ -171,6 +171,7 @@ mod tests {
             chat: false,
             depends_on: Vec::new(),
             review: false,
+            plan_only: false,
         };
         let err = runtime.create_planner(req, None).await.unwrap_err();
         match err {

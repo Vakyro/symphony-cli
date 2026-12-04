@@ -155,6 +155,7 @@ fn req(e: &Env, title: &str, execution: Execution) -> CreateAgent {
         chat: false,
         depends_on: Vec::new(),
         review: false,
+        plan_only: false,
     }
 }
 
@@ -5322,6 +5323,7 @@ async fn a_batch_creates_agents_with_dependencies_and_integrates_what_finished()
             max_parallel: Some(1),
             failover: FailoverPolicy::Any,
             context_mode: ContextMode::Balanced,
+            delegations: Default::default(),
         })
         .await
         .unwrap();
@@ -5422,6 +5424,7 @@ async fn a_batch_with_an_unknown_need_or_a_cycle_is_rejected_before_creating_any
                 max_parallel: None,
                 failover: FailoverPolicy::Any,
                 context_mode: ContextMode::Balanced,
+                delegations: Default::default(),
             })
             .await
             .unwrap_err();
@@ -5587,6 +5590,7 @@ async fn a_batch_cap_follows_the_quota_that_is_known_now() {
             max_parallel: Some(3),
             failover: FailoverPolicy::Any,
             context_mode: ContextMode::Balanced,
+            delegations: Default::default(),
         })
         .await
         .unwrap();
@@ -6561,5 +6565,130 @@ async fn no_suggestion_when_the_task_does_not_change_type_or_the_model_is_alread
             .unwrap()
     );
     assert_eq!(count(&e, "model_suggestions"), 0);
+    e.writer.shutdown();
+}
+
+// --- P19.S5: /orchester (planeador que solo planifica + lote con delegación) ---------------
+
+/// El planeador de `/orchester` solo escribe el plan (no ejecuta ni abre fases ni lo borra); el
+/// plan se lee, se delega por tarea (P19.S4) y el lote aprobado crea un agente por tarea con el
+/// profile de su delegación y respetando `needs`.
+#[tokio::test(flavor = "multi_thread")]
+async fn orchester_plans_without_running_then_launches_the_batch_with_its_delegation() {
+    let script = r##"
+[[step]]
+kind = "plan"
+content = "# Plan: orquestado\n## Fase 1: base\n- [x] [A1] Depura el fallo del scheduler\n- [x] [A2] Documenta el cambio (needs: A1)\n"
+
+[[step]]
+kind = "sleep"
+ms = 1500
+"##;
+    let e = env(script, None).await;
+    let reactor = symphony_daemon::dependencies::spawn(
+        e.runtime.clone(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let planner = e
+        .runtime
+        .orchester_plan(
+            e.repo.clone(),
+            "Arregla el scheduler y documenta".into(),
+            Some("@code".into()),
+        )
+        .await
+        .unwrap();
+    let planner_id = planner.agent_id.to_string();
+    wait_state(&e, &planner_id, "COMPLETED").await;
+    e.runtime.wait_executors().await;
+
+    // Solo planificó: quedó marcado, no abrió otra sesión y el plan sigue ahí.
+    assert!(symphony_daemon::plan::is_plan_only(
+        &planner.worktree,
+        planner.task_id
+    ));
+    assert_eq!(run_rows(&e, &planner_id).len(), 1);
+    assert!(
+        planner
+            .worktree
+            .join(".symphony/plan")
+            .join(format!("{}.md", planner.task_id))
+            .is_file(),
+        "el plan debe quedar para que el usuario lo apruebe"
+    );
+
+    // El plan se lee y se delega por tarea (sin modelo de decisión: clasificador determinista).
+    let status = e.runtime.orchester_status(planner.agent_id).unwrap();
+    assert!(status.ready, "{status:?}");
+    let (plan, delegations) = e
+        .runtime
+        .orchester_delegation(planner.agent_id, None)
+        .await
+        .unwrap();
+    assert_eq!(symphony_daemon::batch::plan_tasks(&plan).len(), 2);
+    assert_eq!(delegations["A1"].profile, "@best-reasoning");
+    assert_eq!(delegations["A2"].profile, "@cheap");
+
+    // Aprobado: el lote usa esa delegación.
+    let batch = e
+        .runtime
+        .orchester_launch(
+            planner.agent_id,
+            e.repo.clone(),
+            None,
+            delegations,
+            None,
+            Some(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(batch.agents.len(), 2);
+    let by_id: std::collections::HashMap<_, _> =
+        batch.agents.iter().map(|a| (a.id.as_str(), a)).collect();
+    assert_eq!(by_id["A2"].depends_on, vec![by_id["A1"].task_code.clone()]);
+    for (id, profile) in [("A1", "@best-reasoning"), ("A2", "@cheap")] {
+        let got: String = one(
+            &e,
+            &format!(
+                "SELECT COALESCE(requested_profile_id, 'NULL:' || execution_mode) FROM agents WHERE id = '{}'",
+                by_id[id].agent_id
+            ),
+        );
+        assert_eq!(got, profile, "tarea {id}");
+    }
+    for a in &batch.agents {
+        wait_state(&e, &a.agent_id.to_string(), "COMPLETED").await;
+    }
+    e.runtime.wait_executors().await;
+    reactor.abort();
+    e.writer.shutdown();
+}
+
+/// Lanzar antes de que el planeador termine, o con un id desconocido, es un error claro y no
+/// crea agentes.
+#[tokio::test(flavor = "multi_thread")]
+async fn orchester_refuses_to_launch_an_unfinished_plan() {
+    let e = env(&slow_writes("a.txt", "x"), None).await;
+    let planner = e
+        .runtime
+        .orchester_plan(e.repo.clone(), "tarea".into(), Some("@code".into()))
+        .await
+        .unwrap();
+    let before = count(&e, "agents");
+    let err = e
+        .runtime
+        .orchester_launch(
+            planner.agent_id,
+            e.repo.clone(),
+            None,
+            Default::default(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("espera") || err.contains("plan"), "{err}");
+    assert_eq!(count(&e, "agents"), before, "no debe crear agentes");
+    e.runtime.wait_executors().await;
     e.writer.shutdown();
 }
