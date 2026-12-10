@@ -27,6 +27,7 @@ pub mod planner;
 pub mod plugins;
 mod project_graph;
 pub mod providers;
+pub mod quotas;
 pub mod recorder;
 pub mod resources;
 pub mod retire;

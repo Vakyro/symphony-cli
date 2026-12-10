@@ -1,0 +1,17 @@
+{
+  "copilot_plan": "individual",
+  "access_type_sku": "free_educational_quota",
+  "quota_reset_date": "2027-01-01",
+  "quota_snapshots": {
+    "chat": {
+      "unlimited": true,
+      "percent_remaining": 100.0,
+      "has_quota": true
+    },
+    "premium_interactions": {
+      "unlimited": false,
+      "percent_remaining": 100.0,
+      "entitlement": 200
+    }
+  }
+}
