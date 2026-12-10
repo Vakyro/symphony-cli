@@ -14,3 +14,6 @@ workspace = true
 symphony-adapter-common = { path = "../common" }
 symphony-core = { path = "../../core" }
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
