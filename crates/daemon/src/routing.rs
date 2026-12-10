@@ -459,7 +459,15 @@ fn traits(model_id: &str) -> Traits {
     let has = |s: &str| id.contains(s);
     //            code  debug fast  reason docs  review conserve
     let (window, speed, base): (Option<i64>, Option<SpeedClass>, [f64; 7]) =
-        if has("opus") || has("fable") {
+        if id.starts_with("ollama/") {
+            // Modelos locales en Ollama: sin costo ni cuota externa, rápidos para tareas ligeras
+            // (`@cheap` / `@fast`), pero con capacidad baja frente a modelos grandes (P22.A1).
+            (
+                None,
+                Some(SpeedClass::Fast),
+                [0.35, 0.35, 0.85, 0.3, 0.45, 0.35, 0.95],
+            )
+        } else if has("opus") || has("fable") {
             (
                 Some(200_000),
                 Some(SpeedClass::Slow),
@@ -639,6 +647,12 @@ mod tests {
         }
         // Astra es la cima: supera a Sol en código.
         assert!(traits("openai/gpt-6-astra").scores[0] > traits("openai/gpt-6-sol").scores[0]);
+        // Ollama entra como local rápido y barato (`@fast`/`@cheap`), con capacidad baja en código.
+        let ollama = traits("ollama/gemma3:1b");
+        assert_eq!(ollama.speed, Some(symphony_core::SpeedClass::Fast));
+        assert!(ollama.scores[2] >= 0.8); // @fast
+        assert!(ollama.scores[13] >= 0.9); // @cheap
+        assert!(ollama.scores[0] < traits("openai/gpt-5.5").scores[0]); // @code
     }
 
     /// Dos proveedores READY con modelos de distinta familia (lento/bueno vs rápido) y los

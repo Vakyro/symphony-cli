@@ -2,6 +2,7 @@ mod client;
 mod harness;
 mod hook;
 mod mcp;
+mod ollama_chat;
 mod orchester;
 
 use std::path::PathBuf;
@@ -228,6 +229,22 @@ enum Cmd {
     Hook {
         #[command(subcommand)]
         action: HookCmd,
+    },
+    /// Uso interno: puente HTTP contra Ollama local para `OllamaAdapter` (ADR-0026).
+    #[command(hide = true, name = "ollama-chat")]
+    OllamaChat {
+        /// Modelo de Ollama (ej. `gemma3:1b`).
+        #[arg(long)]
+        model: String,
+        /// Imágenes adjuntas (repetible); se envían en base64 en `messages[].images`.
+        #[arg(long = "image")]
+        images: Vec<PathBuf>,
+        /// Archivo JSON donde se carga y persiste el historial de la conversación.
+        #[arg(long)]
+        session: Option<PathBuf>,
+        /// Dirección loopback de Ollama (por defecto `OLLAMA_HOST` o `http://127.0.0.1:11434`).
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -526,6 +543,21 @@ fn main() -> miette::Result<()> {
     {
         return migrate_split();
     }
+    // El puente de Ollama habla directo con loopback por TcpStream: sin runtime async ni proyecto.
+    if let Some(Cmd::OllamaChat {
+        model,
+        images,
+        session,
+        host,
+    }) = cli.command
+    {
+        return ollama_chat::run(ollama_chat::Options {
+            model,
+            images,
+            session,
+            host,
+        });
+    }
     let home = SymphonyHome::resolve().into_diagnostic()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -537,8 +569,8 @@ fn main() -> miette::Result<()> {
 async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
     let home = home.root();
     match cli.command {
-        // Ya atendida en `main`, antes de buscar el proyecto.
-        Some(Cmd::Migrate { .. }) => {}
+        // Ya atendidas en `main`, antes de buscar el proyecto.
+        Some(Cmd::Migrate { .. } | Cmd::OllamaChat { .. }) => {}
         None => {
             use std::io::IsTerminal;
             if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {

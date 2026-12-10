@@ -2840,9 +2840,13 @@ dependencies = [
 name = "symphony-adapter-ollama"
 version = "0.9.0"
 dependencies = [
+ "base64",
+ "serde",
  "serde_json",
  "symphony-adapter-common",
  "symphony-core",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2871,6 +2875,7 @@ dependencies = [
  "symphony-adapter-claude",
  "symphony-adapter-codex",
  "symphony-adapter-common",
+ "symphony-adapter-ollama",
  "symphony-core",
  "symphony-protocol",
  "symphony-store",
