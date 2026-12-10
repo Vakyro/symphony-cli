@@ -276,7 +276,9 @@ fn step_events(v: &Value) -> Vec<AgentEvent> {
         v.get("status").and_then(Value::as_str),
         Some("error" | "failed" | "failure")
     );
-    let command = (kind == ToolKind::Command).then(|| details.clone()).flatten();
+    let command = (kind == ToolKind::Command)
+        .then(|| details.clone())
+        .flatten();
     let mut out = vec![AgentEvent::ToolRequested {
         tool_use_id: None,
         tool: name.clone(),
