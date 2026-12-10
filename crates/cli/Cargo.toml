@@ -22,6 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 symphony-adapter-common = { path = "../adapters/common" }
+symphony-adapter-ollama = { path = "../adapters/ollama" }
 symphony-core = { path = "../core" }
 symphony-protocol = { path = "../protocol" }
 symphony-tui = { path = "../tui" }
