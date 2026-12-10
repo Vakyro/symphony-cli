@@ -1,0 +1,6 @@
+Junie 26.12.1 (4289.3) (pid=19576): log file: C:\Users\user\.junie\logs\log-2026-12-09_203939-pid-19576.log
+Junie failed with the message: Invalid model: modelo-inexistente-xyz
+Available models:
+- claude-sonnet-5-5
+- gpt-6.1-terra
+- junie-lite
