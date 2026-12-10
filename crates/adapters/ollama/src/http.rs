@@ -14,8 +14,7 @@ use base64::Engine as _;
 /// Puerto por defecto del demonio local de Ollama.
 pub const DEFAULT_PORT: u16 = 11434;
 /// Dirección loopback por defecto de Ollama.
-pub const DEFAULT_ADDR: SocketAddr =
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_PORT);
+pub const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_PORT);
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_JSON_BODY_BYTES: usize = 8 * 1024 * 1024;
@@ -448,7 +447,8 @@ pub fn post_ndjson_stream(
     let mut reader = BufReader::new(stream);
     let head = read_response_head(&mut reader)?;
     if head.status != 200 {
-        let err_bytes = read_body_bytes(&mut reader, head, MAX_ERROR_BODY_BYTES).unwrap_or_default();
+        let err_bytes =
+            read_body_bytes(&mut reader, head, MAX_ERROR_BODY_BYTES).unwrap_or_default();
         let err_text = String::from_utf8_lossy(&err_bytes).trim().to_string();
         return Err(OllamaHttpError::HttpStatus {
             status: head.status,
@@ -469,7 +469,9 @@ pub fn post_ndjson_stream(
                 let want = rem.min(scratch.len());
                 let n = reader.read(&mut scratch[..want])?;
                 if n == 0 {
-                    return Err(OllamaHttpError::Io(std::io::ErrorKind::UnexpectedEof.into()));
+                    return Err(OllamaHttpError::Io(
+                        std::io::ErrorKind::UnexpectedEof.into(),
+                    ));
                 }
                 pending.extend_from_slice(&scratch[..n]);
                 emit_complete_lines(&mut pending, &mut on_line)?;

@@ -191,16 +191,17 @@ impl OllamaAdapter {
             Some(code) => format!("HTTP {code}: {text}"),
             None => text.to_string(),
         };
-        self.parse_error(&combined).unwrap_or_else(|| ProviderError {
-            failure_type: FailureType::ProviderError,
-            raw_code: status
-                .map(|c| c.to_string())
-                .or_else(|| Some("ollama_error".into())),
-            message: symphony_core::redact(&combined).chars().take(500).collect(),
-            retry_after_ms: parse_retry_after_ms(&combined),
-            resets_at: None,
-            transient: false,
-        })
+        self.parse_error(&combined)
+            .unwrap_or_else(|| ProviderError {
+                failure_type: FailureType::ProviderError,
+                raw_code: status
+                    .map(|c| c.to_string())
+                    .or_else(|| Some("ollama_error".into())),
+                message: symphony_core::redact(&combined).chars().take(500).collect(),
+                retry_after_ms: parse_retry_after_ms(&combined),
+                resets_at: None,
+                transient: false,
+            })
     }
 }
 
@@ -266,7 +267,8 @@ impl ProviderAdapter for OllamaAdapter {
         model: &str,
         worktree: &Path,
     ) -> Result<ProcessSpec, AdapterError> {
-        let bin = find_on_path("ollama").ok_or_else(|| AdapterError::NotInstalled("ollama".into()))?;
+        let bin =
+            find_on_path("ollama").ok_or_else(|| AdapterError::NotInstalled("ollama".into()))?;
         Ok(ProcessSpec::new(bin).args(["run", model]).cwd(worktree))
     }
 
