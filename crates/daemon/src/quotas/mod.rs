@@ -187,6 +187,44 @@ impl QuotaSnapshot {
     }
 }
 
+/// Respuesta IPC de `usage.live` con `% restante` y reinicios en hora local.
+pub fn list_to_ipc_json(
+    snapshots: &[QuotaSnapshot],
+    conn: Option<&Connection>,
+    now_s: i64,
+) -> Value {
+    json!({
+        "fetched_at": now_s,
+        "quotas": snapshots
+            .iter()
+            .map(|s| s.to_ipc_json(conn))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Adjunta el bloque `quota` (con ventanas en `% restante` y reset local) a cada fila
+/// devuelta por `providers::list`.
+pub fn attach_to_providers(
+    providers: &mut Value,
+    snapshots: &HashMap<String, QuotaSnapshot>,
+    conn: Option<&Connection>,
+    now_s: i64,
+) {
+    let Some(rows) = providers.as_array_mut() else {
+        return;
+    };
+    for row in rows {
+        let Some(id) = row.get("id").and_then(Value::as_str).map(str::to_string) else {
+            continue;
+        };
+        let quota = match snapshots.get(&id) {
+            Some(snap) => snap.to_ipc_json(conn),
+            None => QuotaSnapshot::unknown(&id, now_s).to_ipc_json(conn),
+        };
+        row["quota"] = quota;
+    }
+}
+
 /// Epoch actual en segundos UTC.
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now()

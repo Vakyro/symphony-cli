@@ -39,6 +39,8 @@ pub struct Choose {
     pub task: Option<String>,
     /// Backend de decisión (ADR-0024). `None` = router determinista solo.
     pub decide: Option<Arc<dyn DecisionModel + Send + Sync>>,
+    /// Cuotas reales vigentes en memoria por proveedor (P22.A4).
+    pub quotas: HashMap<String, crate::quotas::QuotaSnapshot>,
 }
 
 pub fn profile_weights(conn: &Connection, profile: &str) -> Result<Option<Weights>, RepoError> {
@@ -210,6 +212,74 @@ fn apply_decision_backend(decision: &mut Decision, model: &dyn DecisionModel, ta
     }
 }
 
+/// Aplica cuotas reales vigentes en memoria sobre los candidatos antes de llamar al router puro
+/// (P22.A4).
+///
+/// - Ollama es local y nunca se excluye ni modifica por cuota.
+/// - `QuotaSource::Unknown` no altera la salud registrada en base.
+/// - Cooldowns/errores vigentes (`AUTH_ERROR`, `OFFLINE`, `RATE_LIMITED`, `THROTTLED`) mandan.
+/// - En elección automática (`!allow_reserve`), `< 10 %` restante en cualquier ventana aplicable
+///   (respetando los grupos de Antigravity) o `exhausted` (`limit_reached` / workspace sin
+///   créditos) marca al candidato como `EXHAUSTED` (y queda fuera también del backend de decisión).
+/// - Con `>= 10 %` restante o en elección manual (`allow_reserve`), aporta la cuota real al puntaje.
+fn apply_live_quotas(
+    cands: &mut [Candidate],
+    quotas: &HashMap<String, crate::quotas::QuotaSnapshot>,
+    allow_reserve: bool,
+    now: i64,
+) {
+    if quotas.is_empty() {
+        return;
+    }
+    for cand in cands {
+        if cand.provider_id == "ollama" {
+            continue;
+        }
+        let Some(snap) = quotas.get(&cand.provider_id) else {
+            continue;
+        };
+        if snap.source == crate::quotas::QuotaSource::Unknown && !snap.exhausted {
+            continue;
+        }
+        let existing_state = cand.health.effective_state(now);
+        let hard_cooldown = matches!(
+            existing_state,
+            symphony_core::ProviderState::AuthError
+                | symphony_core::ProviderState::Offline
+                | symphony_core::ProviderState::RateLimited
+                | symphony_core::ProviderState::Throttled
+        );
+        let reset_ms = snap
+            .tightest_reset_at(Some(&cand.model_id))
+            .map(crate::health::epoch_ms)
+            .filter(|t| *t > now);
+        let rem_frac = snap
+            .min_remaining_pct(Some(&cand.model_id))
+            .map(|pct| (pct / 100.0).clamp(0.0, 1.0));
+
+        if !allow_reserve && snap.is_blocked_for_auto(Some(&cand.model_id)) {
+            if !hard_cooldown {
+                cand.health.state = symphony_core::ProviderState::Exhausted;
+                cand.health.certainty = symphony_core::QuotaCertainty::Known;
+                cand.health.remaining = rem_frac.or(Some(0.0));
+                cand.health.updated_at = now;
+                cand.health.reset_at = reset_ms;
+                cand.health.retry_after_at = reset_ms;
+                cand.health.evidence = Some(
+                    snap.exhausted_reason
+                        .clone()
+                        .unwrap_or_else(|| "cuota real < 10 % restante".to_string()),
+                );
+            }
+        } else if let Some(rem) = rem_frac {
+            cand.health.certainty = symphony_core::QuotaCertainty::Known;
+            cand.health.remaining = Some(rem);
+            cand.health.reset_at = reset_ms;
+            cand.reserve = 0.0;
+        }
+    }
+}
+
 /// Elige un modelo para `choose.profile`. `Err(NotFound)` si el profile no existe.
 pub fn choose(
     conn: &Connection,
@@ -230,6 +300,7 @@ pub fn choose(
         id: c.profile.clone(),
     })?;
     let mut cands = candidates(conn, has_adapter, resolved, cfg, now)?;
+    apply_live_quotas(&mut cands, &c.quotas, c.allow_reserve, now);
     if let Some(only) = &c.only_provider {
         cands.retain(|m| &m.provider_id == only);
     }
@@ -857,5 +928,185 @@ mod tests {
             })),
             Some("anthropic/claude-opus".to_string())
         );
+    }
+
+    #[test]
+    fn p22_live_quota_below_10pct_excludes_auto_but_allows_10pct_and_manual() {
+        use crate::quotas::{QuotaSnapshot, QuotaSource, QuotaWindow};
+        use std::collections::HashMap;
+        use symphony_core::RejectReason;
+
+        let conn = seeded();
+        let has_adapter = |_: &str| true;
+        let cfg = HealthConfig::default();
+
+        let mk_snap = |provider: &str, used_pct: f64| QuotaSnapshot {
+            provider: provider.into(),
+            windows: vec![QuotaWindow {
+                label: "5h".into(),
+                used_pct,
+                resets_at: Some(1_800_000_000),
+                group: None,
+            }],
+            fetched_at: 1_796_880_000,
+            source: QuotaSource::Live,
+            exhausted: false,
+            exhausted_reason: None,
+        };
+
+        // Anthropic con 9 % restante (91 % usado): excluido como EXHAUSTED en automático.
+        let mut quotas = HashMap::new();
+        quotas.insert("anthropic".into(), mk_snap("anthropic", 91.0));
+        quotas.insert("openai".into(), mk_snap("openai", 20.0));
+        let decision = choose(
+            &conn,
+            &has_adapter,
+            &cfg,
+            1_796_880_000_000,
+            &Choose {
+                profile: "@code".into(),
+                quotas: quotas.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(decision.selected.as_deref(), Some("openai/gpt-5.5"));
+        let opus = decision
+            .evaluated
+            .iter()
+            .find(|e| e.model_id == "anthropic/claude-opus")
+            .unwrap();
+        assert!(!opus.eligible);
+        assert_eq!(opus.reject, Some(RejectReason::Exhausted));
+
+        // En elección manual (`allow_reserve = true`), el 9 % no se bloquea.
+        let manual = choose(
+            &conn,
+            &has_adapter,
+            &cfg,
+            1_796_880_000_000,
+            &Choose {
+                profile: "@code".into(),
+                allow_reserve: true,
+                quotas,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let opus_manual = manual
+            .evaluated
+            .iter()
+            .find(|e| e.model_id == "anthropic/claude-opus")
+            .unwrap();
+        assert!(opus_manual.eligible);
+
+        // Con exactamente 10 % restante (90 % usado): todavía elegible (pese a reserve = 0.20).
+        let mut at_ten = HashMap::new();
+        at_ten.insert("anthropic".into(), mk_snap("anthropic", 90.0));
+        let decision_ten = choose(
+            &conn,
+            &has_adapter,
+            &cfg,
+            1_796_880_000_000,
+            &Choose {
+                profile: "@code".into(),
+                quotas: at_ten,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let opus_ten = decision_ten
+            .evaluated
+            .iter()
+            .find(|e| e.model_id == "anthropic/claude-opus")
+            .unwrap();
+        assert!(opus_ten.eligible);
+    }
+
+    #[test]
+    fn p22_live_quota_respects_antigravity_groups_codex_credits_and_ollama_exemption() {
+        use crate::quotas::{QuotaSnapshot, QuotaSource, QuotaWindow, antigravity, codex};
+        use std::collections::HashMap;
+        use symphony_core::RejectReason;
+
+        let conn = symphony_store::open_in_memory().unwrap();
+        conn.execute_batch(
+            "INSERT INTO providers (id, display_name, cli_name, adapter_mode, setup_state) VALUES
+                 ('openai','Codex','codex','CLI','READY'),
+                 ('google','Antigravity','agy','CLI','READY'),
+                 ('ollama','Ollama','ollama','CLI','READY');
+             INSERT INTO models (id, provider_id, cli_model_id, display_name, discovered_at) VALUES
+                 ('openai/gpt-6-astra','openai','gpt-6-astra','Astra',0),
+                 ('google/gemini-4-argon-high','google','gemini-4-argon-high','Argon',0),
+                 ('google/claude-opus-4','google','claude-opus-4','AGY Opus',0),
+                 ('ollama/gemma3:1b','ollama','gemma3:1b','Gemma3',0);",
+        )
+        .unwrap();
+        super::bootstrap(&conn).unwrap();
+
+        let has_adapter = |_: &str| true;
+        let cfg = HealthConfig::default();
+
+        // Codex sin créditos en workspace (`plan_type: team`, `has_credits: false`) → EXHAUSTED.
+        let codex_snap =
+            codex::parse_response(include_str!("../../../fixtures/quotas/codex.json"), 100)
+                .unwrap();
+        // Antigravity: Gemini Models al 5 % restante (bloqueado), Claude and GPT al 89 % (libre).
+        let agy_snap = antigravity::parse_output(
+            r#"{
+                "status": "SUCCESS",
+                "response": "Gemini Models\tFive Hour Limit Remaining\t5%\t2026-12-10T07:34:42Z\nClaude and GPT models\tWeekly Limit Remaining\t89%\t2026-12-11T04:29:32Z\n"
+            }"#,
+            100,
+        )
+        .unwrap();
+        // Ollama con snapshot artificial al 100 % usado: jamás se excluye.
+        let ollama_snap = QuotaSnapshot {
+            provider: "ollama".into(),
+            windows: vec![QuotaWindow {
+                label: "local".into(),
+                used_pct: 100.0,
+                resets_at: None,
+                group: None,
+            }],
+            fetched_at: 100,
+            source: QuotaSource::Live,
+            exhausted: true,
+            exhausted_reason: Some("ignorable".into()),
+        };
+
+        let mut quotas = HashMap::new();
+        quotas.insert("openai".into(), codex_snap);
+        quotas.insert("google".into(), agy_snap);
+        quotas.insert("ollama".into(), ollama_snap);
+
+        let decision = choose(
+            &conn,
+            &has_adapter,
+            &cfg,
+            100_000,
+            &Choose {
+                profile: "@code".into(),
+                quotas,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let eval = |id: &str| {
+            decision
+                .evaluated
+                .iter()
+                .find(|e| e.model_id == id)
+                .unwrap()
+        };
+        assert_eq!(eval("openai/gpt-6-astra").reject, Some(RejectReason::Exhausted));
+        assert_eq!(
+            eval("google/gemini-4-argon-high").reject,
+            Some(RejectReason::Exhausted)
+        );
+        assert!(eval("google/claude-opus-4").eligible);
+        assert!(eval("ollama/gemma3:1b").eligible);
+        assert_eq!(decision.selected.as_deref(), Some("google/claude-opus-4"));
     }
 }

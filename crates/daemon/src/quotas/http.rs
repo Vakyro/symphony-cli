@@ -87,8 +87,14 @@ pub fn get_json(url: &str, headers: &[(&str, &str)]) -> Option<String> {
         url,
     ];
 
+    let Some(curl_path) = resolve_in_path(curl_binary()) else {
+        tracing::debug!(url, "curl no está disponible en PATH para consultar cuota");
+        return None;
+    };
+    let curl_str = curl_path.to_string_lossy();
+
     let out = run_process(
-        curl_binary(),
+        &curl_str,
         &args,
         Some(stdin_cfg.as_bytes()),
         Duration::from_secs(CURL_TIMEOUT_SECS + 2),
@@ -192,6 +198,19 @@ fn read_all_capped(pipe: impl Read, max_bytes: usize) -> String {
     let mut buf = Vec::new();
     let _ = pipe.take(max_bytes as u64).read_to_end(&mut buf);
     String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Busca `name` únicamente dentro de `PATH` (en Windows evita que `CreateProcess` recurra
+/// a `System32\curl.exe` cuando un test aísla `PATH`).
+pub fn resolve_in_path(name: &str) -> Option<std::path::PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn curl_binary() -> &'static str {
