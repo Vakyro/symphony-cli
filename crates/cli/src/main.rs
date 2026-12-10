@@ -83,6 +83,9 @@ enum Cmd {
         /// Directorio raíz del proyecto (default: actual).
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Adjunta una imagen o archivo al prompt (repetible).
+        #[arg(long = "attach")]
+        attach: Vec<PathBuf>,
     },
     /// Lista los agentes del proyecto.
     Agents {
@@ -96,6 +99,9 @@ enum Cmd {
         agent: String,
         /// Mensaje a enviar.
         message: String,
+        /// Adjunta una imagen o archivo al mensaje (repetible).
+        #[arg(long = "attach")]
+        attach: Vec<PathBuf>,
     },
     /// Pausa (suspende) el executor de un agente.
     Pause {
@@ -678,27 +684,27 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
             priority,
             description,
             cwd,
+            attach,
         }) => {
             let cwd_str = cwd
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
                 .display()
                 .to_string();
+            let mut params = json!({
+                "title": task,
+                "description": description,
+                "project_root": cwd_str,
+                "model": model,
+                "profile": profile,
+                "failover": db_value(&failover),
+                "context_mode": db_value(&context_mode),
+                "priority": priority,
+            });
+            if !attach.is_empty() {
+                params["attachments"] = json!(resolve_attachments(&attach));
+            }
             let mut conn = client::connect_or_start(home).await?;
-            let res = client::call(
-                &mut conn,
-                "agent.create",
-                json!({
-                    "title": task,
-                    "description": description,
-                    "project_root": cwd_str,
-                    "model": model,
-                    "profile": profile,
-                    "failover": db_value(&failover),
-                    "context_mode": db_value(&context_mode),
-                    "priority": priority,
-                }),
-            )
-            .await?;
+            let res = client::call(&mut conn, "agent.create", params).await?;
             print_spawn(&res);
         }
         Some(Cmd::Agents { all }) => {
@@ -715,14 +721,17 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
             .await?;
             print_agents(&res);
         }
-        Some(Cmd::Send { agent, message }) => {
+        Some(Cmd::Send {
+            agent,
+            message,
+            attach,
+        }) => {
+            let mut params = json!({ "agent": agent, "text": message });
+            if !attach.is_empty() {
+                params["attachments"] = json!(resolve_attachments(&attach));
+            }
             let mut conn = client::connect_or_start(home).await?;
-            let _ = client::call(
-                &mut conn,
-                "agent.send",
-                json!({ "agent": agent, "text": message }),
-            )
-            .await?;
+            let _ = client::call(&mut conn, "agent.send", params).await?;
             println!("mensaje enviado al agente {agent}");
         }
         Some(Cmd::Pause { agent }) => {
@@ -1517,6 +1526,22 @@ fn print_usage(v: &Value) {
     );
 }
 
+/// Resuelve las rutas relativas de `--attach` contra el cwd del usuario antes de mandarlas al daemon.
+fn resolve_attachments(paths: &[PathBuf]) -> Vec<String> {
+    let cwd = std::env::current_dir().ok();
+    paths
+        .iter()
+        .map(|p| {
+            let resolved = if p.is_relative() {
+                cwd.as_ref().map_or_else(|| p.clone(), |dir| dir.join(p))
+            } else {
+                p.clone()
+            };
+            resolved.display().to_string()
+        })
+        .collect()
+}
+
 /// `same-provider` → `SAME_PROVIDER`: los flags aceptan la forma de CLI, la DB la suya.
 fn db_value(flag: &str) -> String {
     flag.trim().to_ascii_uppercase().replace('-', "_")
@@ -1562,5 +1587,53 @@ mod tests {
     fn cli_definition_is_valid() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn spawn_and_send_parse_repeatable_attach_flag() {
+        let cli = Cli::try_parse_from([
+            "symphony",
+            "spawn",
+            "revisa",
+            "--attach",
+            "captura.png",
+            "--attach",
+            "spec.pdf",
+        ])
+        .unwrap();
+        let Some(Cmd::Spawn { task, attach, .. }) = cli.command else {
+            panic!("se esperaba Cmd::Spawn");
+        };
+        assert_eq!(task, "revisa");
+        assert_eq!(
+            attach,
+            vec![PathBuf::from("captura.png"), PathBuf::from("spec.pdf")]
+        );
+
+        let cli = Cli::try_parse_from([
+            "symphony",
+            "send",
+            "1",
+            "mira esto",
+            "--attach",
+            "diagrama.jpg",
+            "--attach",
+            "datos.csv",
+        ])
+        .unwrap();
+        let Some(Cmd::Send {
+            agent,
+            message,
+            attach,
+        }) = cli.command
+        else {
+            panic!("se esperaba Cmd::Send");
+        };
+        assert_eq!(agent, "1");
+        assert_eq!(message, "mira esto");
+        assert_eq!(
+            attach,
+            vec![PathBuf::from("diagrama.jpg"), PathBuf::from("datos.csv")]
+        );
     }
 }
