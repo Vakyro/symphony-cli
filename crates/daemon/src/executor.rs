@@ -117,6 +117,8 @@ pub(crate) struct Launch {
     pub prompt: String,
     /// Sesión del CLI a continuar (`resume_spec`) en vez de abrir una nueva.
     pub resume_session: Option<String>,
+    /// Adjuntos ya validados y guardados en el object store (P22.A3, ADR-0026 §1).
+    pub attachments: Vec<symphony_store::attachments::MessageAttachment>,
 }
 
 /// Órdenes para el executor vivo de un agente.
@@ -485,16 +487,18 @@ impl Runtime {
         }
         env.extend(crate::gc::cargo_env(&self.home, &l.worktree));
         env.extend(self.shared_env(&l).await);
+        let expanded_attachments = crate::attachments::expand(&l.attachments);
         let spawn_req = SpawnRequest {
             worktree: l.worktree.clone(),
             model: l.cli_model.clone(),
             prompt: prompt.clone(),
             session_id: None,
-            attachments: Vec::new(),
+            attachments: expanded_attachments.clone(),
             hook: self.hook.clone(),
             env,
         };
         // El prompt inicial (objetivo o handoff) es el primer mensaje del run (P06.S2).
+        let prompt_at = now_ms();
         let prompt_ev = BusEvent {
             project_id: l.project_id.to_string(),
             agent_id: Some(l.agent_id.to_string()),
@@ -505,10 +509,20 @@ impl Runtime {
             event: AgentEvent::UserMessage {
                 text: crate::plan::without_instructions(&l.prompt).to_string(),
             },
-            occurred_at: now_ms(),
+            occurred_at: prompt_at,
         };
         if self.bus.publish(prompt_ev).await.is_err() {
             return Err("la base de datos no acepta escrituras".into());
+        }
+        if !l.attachments.is_empty() {
+            crate::attachments::persist(
+                &self.writer,
+                l.agent_id,
+                Some(l.run_id),
+                prompt_at,
+                &l.attachments,
+            )
+            .await?;
         }
         let started = async {
             let mut spec = match &l.resume_session {
@@ -546,6 +560,7 @@ impl Runtime {
                 other => other.map_err(|e| e.to_string()),
             };
             let framed = l.adapter.frame_prompt(&prompt, &l.worktree);
+            let framed = l.adapter.frame_attachments(&framed, &expanded_attachments);
             exited_early(proc.write_stdin(&l.adapter.encode_prompt(&framed)).await)?;
             if l.adapter.close_stdin_after_prompt() {
                 exited_early(proc.close_stdin().await)?;
@@ -1394,6 +1409,35 @@ impl Runtime {
         route: Option<crate::routing::Pending>,
         prompt_override: Option<String>,
     ) -> Result<RunId, AgentOpError> {
+        self.start_successor_with_attachments(
+            agent,
+            from_run,
+            model,
+            reason,
+            change,
+            failure_id,
+            message,
+            route,
+            prompt_override,
+            Vec::new(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_successor_with_attachments(
+        &self,
+        agent: &repo::Agent,
+        from_run: Option<RunId>,
+        model: repo::EligibleModel,
+        reason: &str,
+        change: &'static str,
+        failure_id: Option<ProviderFailureId>,
+        message: Option<&str>,
+        route: Option<crate::routing::Pending>,
+        prompt_override: Option<String>,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<RunId, AgentOpError> {
         let adapter = self
             .adapter(&model.provider_id)
             .ok_or_else(|| AgentOpError(format!("no hay adapter para `{}`", model.provider_id)))?;
@@ -1560,6 +1604,7 @@ impl Runtime {
             cli_model: model.cli_model_id,
             prompt,
             resume_session: None,
+            attachments,
         };
         // Si no arranca, `launch` ya dejó al agente `FAILED` con razón y recovery item.
         let (project, agent_id) = (agent.project_id, agent.id);
@@ -1907,8 +1952,21 @@ impl Runtime {
     /// Mensaje del usuario al executor vivo (ADR-0005). Claude lo recibe a media tarea
     /// por stdin; un CLI que solo acepta mensajes entre turnos (Codex) lo rechaza acá.
     pub async fn send_message(&self, agent: AgentId, text: &str) -> Result<(), AgentOpError> {
+        self.send_message_with_attachments(agent, text, Vec::new())
+            .await
+    }
+
+    /// Como [`Self::send_message`], incluyendo adjuntos ya ingresados (P22.A3, ADR-0026 §1).
+    pub async fn send_message_with_attachments(
+        &self,
+        agent: AgentId,
+        text: &str,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<(), AgentOpError> {
         let (adapter, project, run) = self.live_parts(agent)?;
-        let bytes = adapter.encode_user_message(text).ok_or_else(|| {
+        let expanded = crate::attachments::expand(&attachments);
+        let wire = adapter.frame_attachments(text, &expanded);
+        let bytes = adapter.encode_user_message(&wire).ok_or_else(|| {
             AgentOpError(format!(
                 "{} solo recibe mensajes entre turnos",
                 adapter.display_name()
@@ -1918,6 +1976,7 @@ impl Runtime {
             .await
             .ok_or_else(|| AgentOpError("el executor terminó antes de recibir el mensaje".into()))?
             .map_err(AgentOpError)?;
+        let occurred_at = now_ms();
         let ev = BusEvent {
             project_id: project.to_string(),
             agent_id: Some(agent.to_string()),
@@ -1926,9 +1985,15 @@ impl Runtime {
             event: AgentEvent::UserMessage {
                 text: text.to_string(),
             },
-            occurred_at: now_ms(),
+            occurred_at,
         };
-        self.bus.publish(ev).await.map_err(op_err)
+        self.bus.publish(ev).await.map_err(op_err)?;
+        if !attachments.is_empty() {
+            crate::attachments::persist(&self.writer, agent, Some(run), occurred_at, &attachments)
+                .await
+                .map_err(AgentOpError)?;
+        }
+        Ok(())
     }
 
     /// Política por umbral (P07.5.S6, apagada por defecto): si el último turno del chat
@@ -1993,6 +2058,17 @@ impl Runtime {
         agent_id: AgentId,
         text: &str,
     ) -> Result<RunId, AgentOpError> {
+        self.continue_session_with_attachments(agent_id, text, Vec::new())
+            .await
+    }
+
+    /// Como [`Self::continue_session`], con adjuntos ya ingresados (P22.A3, ADR-0026 §1).
+    pub async fn continue_session_with_attachments(
+        &self,
+        agent_id: AgentId,
+        text: &str,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<RunId, AgentOpError> {
         if self.is_live(agent_id) {
             return Err(AgentOpError(
                 "el agente está trabajando: su executor recibe el mensaje directamente".into(),
@@ -2035,7 +2111,7 @@ impl Runtime {
                 last.model_id
             );
             return self
-                .start_successor(
+                .start_successor_with_attachments(
                     &agent,
                     Some(last.id),
                     next,
@@ -2045,6 +2121,7 @@ impl Runtime {
                     Some(text),
                     route,
                     None,
+                    attachments,
                 )
                 .await;
         }
@@ -2103,6 +2180,7 @@ impl Runtime {
             cli_model: model.cli_model_id,
             prompt: text.to_string(),
             resume_session: Some(session),
+            attachments,
         };
         // Si no arranca, `launch` ya dejó al agente `FAILED` con razón y recovery item.
         self.launch(launch).await.map_err(AgentOpError)?;

@@ -646,6 +646,7 @@ async fn dispatch(req: Request, state: &State) -> Response {
         "agent.create" | "agent.spawn" => agent_create(req, state).await,
         "agent.list" | "agents.list" => agent_list(req, state),
         "chat.get" => chat_get(req, state),
+        "chat.send" => chat_send(req, state).await,
         "skills.list" => skills_list(&req),
         "agent.inspect" => agent_inspect(req, state).await,
         "agent.send" => agent_send(req, state).await,
@@ -839,6 +840,22 @@ async fn agent_create(req: Request, state: &State) -> Response {
         }
     };
 
+    let raw_attachments = match crate::attachments::parse_param(p) {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
+    };
+    let attachments = match crate::attachments::ingest(
+        &raw_attachments,
+        Some(&project_root),
+        &state.writer,
+        &state.objects,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_attachment", e),
+    };
+
     let create_req = crate::runtime::CreateAgent {
         project_root,
         title,
@@ -856,7 +873,12 @@ async fn agent_create(req: Request, state: &State) -> Response {
     // En su propia tarea: si el request vence (REQUEST_TIMEOUT), la creación
     // termina igual (o hace su rollback) en vez de cortarse con el worktree a medias.
     let runtime = state.runtime.clone();
-    let created = tokio::spawn(async move { runtime.create_agent(create_req).await }).await;
+    let created = tokio::spawn(async move {
+        runtime
+            .create_agent_with_attachments(create_req, attachments)
+            .await
+    })
+    .await;
     let created = match created {
         Ok(result) => result,
         Err(e) => return Response::error(req.id, "internal", e.to_string()),
@@ -901,6 +923,114 @@ fn chat_get(req: Request, state: &State) -> Response {
             .ensure_graph(&graph_root, project.map(|p| p.id.to_string()));
         Ok(json!({ "agent_id": agent.map(|a| a.id.to_string()) }))
     })
+}
+
+/// Envía un mensaje (y adjuntos opcionales, ADR-0026 §1) al chat general del proyecto;
+/// si todavía no existe el agente de chat, lo crea con ese primer mensaje.
+async fn chat_send(req: Request, state: &State) -> Response {
+    let p = &req.params;
+    let text = match p
+        .get("text")
+        .or_else(|| p.get("message"))
+        .and_then(Value::as_str)
+    {
+        Some(t) if !t.trim().is_empty() => t.to_string(),
+        _ => return Response::error(req.id, "invalid_params", "falta `text` o `message`"),
+    };
+    let project_root = project_root_param(p);
+    let raw_attachments = match crate::attachments::parse_param(p) {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
+    };
+    let attachments = match crate::attachments::ingest(
+        &raw_attachments,
+        Some(&project_root),
+        &state.writer,
+        &state.objects,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_attachment", e),
+    };
+    let existing = {
+        let root_str = project_root.display().to_string();
+        state.reader.lock().ok().and_then(|c| {
+            repo::project_by_root(&c, &root_str)
+                .ok()
+                .flatten()
+                .and_then(|pr| repo::chat_agent(&c, pr.id).ok().flatten())
+                .map(|a| a.id)
+        })
+    };
+    if let Some(agent_id) = existing {
+        let sent = if state.runtime.is_live(agent_id) {
+            state
+                .runtime
+                .send_message_with_attachments(agent_id, &text, attachments)
+                .await
+                .map(|()| json!({ "ok": true, "agent_id": agent_id.to_string() }))
+        } else {
+            state
+                .runtime
+                .continue_session_with_attachments(agent_id, &text, attachments)
+                .await
+                .map(|run| {
+                    json!({
+                        "ok": true,
+                        "resumed": true,
+                        "agent_id": agent_id.to_string(),
+                        "run_id": run.to_string(),
+                    })
+                })
+        };
+        return match sent {
+            Ok(v) => Response::ok(req.id, v),
+            Err(e) => Response::error(req.id, "agent_error", e.0),
+        };
+    }
+    let execution = if let Some(model) = p.get("model").and_then(Value::as_str) {
+        crate::runtime::Execution::Exact(model.to_string())
+    } else if let Some(exact) = p.get("exact").and_then(Value::as_str) {
+        crate::runtime::Execution::Exact(exact.to_string())
+    } else if let Some(profile) = p.get("profile").and_then(Value::as_str) {
+        crate::runtime::Execution::Profile(profile.to_string())
+    } else {
+        crate::runtime::Execution::DecideLater
+    };
+    let create_req = crate::runtime::CreateAgent {
+        project_root,
+        title: text,
+        description: None,
+        execution,
+        failover: symphony_core::FailoverPolicy::Any,
+        context_mode: symphony_core::ContextMode::Balanced,
+        priority: 0,
+        chat: true,
+        depends_on: Vec::new(),
+        review: false,
+        plan_only: false,
+    };
+    let runtime = state.runtime.clone();
+    let created = tokio::spawn(async move {
+        runtime
+            .create_agent_with_attachments(create_req, attachments)
+            .await
+    })
+    .await;
+    match created {
+        Ok(Ok(c)) => Response::ok(
+            req.id,
+            json!({
+                "ok": true,
+                "agent_id": c.agent_id.to_string(),
+                "run_id": c.run.as_ref().map(|(r, _)| r.to_string()),
+                "state": c.state.as_str(),
+            }),
+        ),
+        Ok(Err(e)) => Response::error(req.id, e.code(), e.to_string()),
+        Err(e) => Response::error(req.id, "internal", e.to_string()),
+    }
 }
 
 /// Catálogo de skills y comandos de un proveedor (`anthropic` u `openai`) para el autocompletado
@@ -1027,18 +1157,39 @@ async fn agent_send(req: Request, state: &State) -> Response {
         Some(t) => t,
         None => return Response::error(req.id, "invalid_params", "falta `text` o `message`"),
     };
+    let raw_attachments = match crate::attachments::parse_param(&req.params) {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
+    };
+    let base_dir = req
+        .params
+        .get("project_root")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    let attachments = match crate::attachments::ingest(
+        &raw_attachments,
+        base_dir.as_deref(),
+        &state.writer,
+        &state.objects,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_attachment", e),
+    };
     // Con el executor vivo el mensaje entra por stdin; si el turno ya terminó, se
     // retoma la sesión del CLI (P07.5.S1).
     let sent = if state.runtime.is_live(agent_id) {
         state
             .runtime
-            .send_message(agent_id, text)
+            .send_message_with_attachments(agent_id, text, attachments)
             .await
             .map(|()| json!({ "ok": true }))
     } else {
         state
             .runtime
-            .continue_session(agent_id, text)
+            .continue_session_with_attachments(agent_id, text, attachments)
             .await
             .map(|run| json!({ "ok": true, "resumed": true, "run_id": run.to_string() }))
     };
