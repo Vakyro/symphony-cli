@@ -31,6 +31,31 @@ fn fixture_lines(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Lee la petición HTTP completa (cabeceras + `Content-Length`). En Windows, cerrar el socket con
+/// bytes sin leer manda un RST y el cliente ve `ConnectionReset` en vez de la respuesta.
+fn drain_request(stream: &mut std::net::TcpStream) {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+            let len = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if data.len() >= end + 4 + len {
+                return;
+            }
+        }
+        let n = stream.read(&mut buf).unwrap();
+        if n == 0 {
+            return;
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
+}
+
 fn names(events: &[AgentEvent]) -> Vec<&'static str> {
     events.iter().map(AgentEvent::type_name).collect()
 }
@@ -271,8 +296,7 @@ fn post_ndjson_stream_decodifica_chunked_partido_y_errores_http() {
     let server = thread::spawn(move || {
         // 1. Respuesta chunked cortada a mitad de una línea JSON.
         let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 4096];
-        let _ = stream.read(&mut buf).unwrap();
+        drain_request(&mut stream);
         let split_at = full.len() / 2;
         let part1 = &full.as_bytes()[..split_at];
         let part2 = &full.as_bytes()[split_at..];
@@ -290,7 +314,7 @@ fn post_ndjson_stream_decodifica_chunked_partido_y_errores_http() {
 
         // 2. Respuesta 404 con cuerpo JSON de error.
         let (mut stream, _) = listener.accept().unwrap();
-        let _ = stream.read(&mut buf).unwrap();
+        drain_request(&mut stream);
         let err_body = r#"{"error":"model 'x:latest' not found"}"#;
         let resp = format!(
             "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -324,10 +348,13 @@ fn post_ndjson_stream_decodifica_chunked_partido_y_errores_http() {
         |_| Ok(()),
     )
     .unwrap_err();
-    assert!(matches!(
-        err,
-        OllamaHttpError::HttpStatus { status: 404, ref body } if body.contains("not found")
-    ));
+    assert!(
+        matches!(
+            err,
+            OllamaHttpError::HttpStatus { status: 404, ref body } if body.contains("not found")
+        ),
+        "{err:?}"
+    );
 
     server.join().unwrap();
 }
