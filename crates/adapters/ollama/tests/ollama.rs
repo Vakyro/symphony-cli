@@ -407,7 +407,7 @@ fn spawn_resume_y_frame_attachments_manejan_imagenes_y_documentos() {
     let only_images = [Attachment::from_path("/tmp/diagrama.png")];
     assert_eq!(a.frame_attachments("solo foto", &only_images), "solo foto");
 
-    // `resume_spec` reutiliza la ruta de sesión guardada en `cli_session_id`.
+    // `resume_spec` reutiliza la ruta de sesión guardada en `cli_session_id` y mantiene `--image`.
     let resume = a
         .resume_spec(&ResumeRequest {
             spawn: req,
@@ -415,6 +415,17 @@ fn spawn_resume_y_frame_attachments_manejan_imagenes_y_documentos() {
         })
         .unwrap();
     let rargs = args_of(&resume);
+    assert!(
+        rargs
+            .windows(2)
+            .any(|w| w == ["--image", "/tmp/diagrama.png"]),
+        "{rargs:?}"
+    );
+    assert!(
+        rargs.windows(2).any(|w| w == ["--image", "/tmp/foto.webp"]),
+        "{rargs:?}"
+    );
+    assert!(!rargs.iter().any(|x| x.contains("notas.pdf")));
     assert!(rargs.windows(2).any(|w| w
         == [
             "--session",

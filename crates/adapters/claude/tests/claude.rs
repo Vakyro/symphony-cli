@@ -586,4 +586,22 @@ fn attachments_use_at_mentions_in_frame_attachments_without_extra_cli_flags() {
         "{framed}"
     );
     assert_eq!(a.frame_attachments("sin nada", &[]), "sin nada");
+
+    // `resume_spec` tampoco agrega flags de archivo y `encode_user_message` envía las menciones `@`.
+    let resume_args: Vec<String> = a
+        .resume_spec(&ResumeRequest {
+            spawn: req,
+            cli_session_id: "prev-session".into(),
+        })
+        .unwrap()
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!resume_args.iter().any(|x| x.contains("captura.png")));
+    assert!(!resume_args.iter().any(|x| x.contains("informe.pdf")));
+
+    let wire = a.encode_user_message(&framed).expect("stream-json activo");
+    let v: Value = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(v["message"]["content"].as_str(), Some(framed.as_str()));
 }

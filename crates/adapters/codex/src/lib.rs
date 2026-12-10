@@ -186,17 +186,19 @@ impl CodexAdapter {
     }
 
     /// Flags comunes a `exec` y `exec resume`.
-    fn common_flags(&self, spec: ProcessSpec, req: &SpawnRequest) -> ProcessSpec {
-        let mut spec = spec
-            .args(["--json", "-m", &req.model])
-            .cwd(&req.worktree)
-            .with_stdin();
-        // Imágenes nativas con `-i` (verificado en `codex exec` y `codex exec resume`, ADR-0026).
+    fn common_flags(&self, mut spec: ProcessSpec, req: &SpawnRequest) -> ProcessSpec {
+        // Imágenes nativas con `-i` antes de `--json`/`-m` (ADR-0026): en `codex exec`,
+        // `-i/--image <FILE>...` es variádico y `--json` cierra la lista antes de los
+        // posicionales (`<session_id>` y `-`).
         for a in &req.attachments {
             if a.kind == AttachmentKind::Image {
                 spec = spec.arg("-i").arg(&a.path);
             }
         }
+        spec = spec
+            .args(["--json", "-m", &req.model])
+            .cwd(&req.worktree)
+            .with_stdin();
         if let Some(hook) = &req.hook {
             spec = spec.arg("--dangerously-bypass-hook-trust");
             for o in hook_overrides(hook) {
