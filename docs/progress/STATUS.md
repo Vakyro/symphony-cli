@@ -1,6 +1,6 @@
 # STATUS — Symphony CLI
 
-**2026-12-09 (P22):** rama `phase/p22-multimodal-junie-ollama` (desde p21). Fase 0 hecha: contrato de adjuntos (`core::Attachment`, `SpawnRequest.attachments`, `frame_attachments`), ADR-0026, esqueletos de los adapters Junie y Ollama registrados. Siguiente: Fase 1 (cuotas) y Ola 1 (A1 Ollama, A2 Junie). Plan: `docs/progress/PLAN-P22-2026-12-09.md`.
+**2026-12-09 (P22):** rama `phase/p22-multimodal-junie-ollama` (desde p21). Fase 0 hecha (gate 879/879). Fase 1 hecha: specs de cuota en `docs/quotas/README.md` (Claude, Codex, Copilot por HTTP; Antigravity por `agy usage --json`; Junie sin endpoint). contrato de adjuntos (`core::Attachment`, `SpawnRequest.attachments`, `frame_attachments`), ADR-0026, esqueletos de los adapters Junie y Ollama registrados. Siguiente: Fase 1 (cuotas) y Ola 1 (A1 Ollama, A2 Junie). Plan: `docs/progress/PLAN-P22-2026-12-09.md`.
 
 **2026-12-03 (P21):** rama `phase/p21-chat-y-agentes-efimeros`: chat con `/` y `@`, agentes efímeros en barra lateral, Laya bajo demanda. Detalle: `PLAN-ACTUALIZACION-2026-12-03.md`. Sin merge a `main`.
 
