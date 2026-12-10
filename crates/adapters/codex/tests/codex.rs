@@ -464,3 +464,66 @@ fn out_of_credits_is_a_quota_that_asks_for_failover() {
         "{events:?}"
     );
 }
+
+#[test]
+fn attachments_pass_images_via_flag_and_frame_only_documents() {
+    use symphony_core::Attachment;
+
+    let a = adapter();
+    let img = Attachment::from_path("/tmp/captura.png");
+    let doc = Attachment::from_path("/tmp/spec.pdf");
+    let req = SpawnRequest {
+        worktree: std::env::temp_dir(),
+        model: "gpt-6-luna".into(),
+        prompt: "revisa".into(),
+        session_id: None,
+        attachments: vec![img.clone(), doc.clone()],
+        hook: None,
+        env: Vec::new(),
+    };
+
+    let args_of = |spec: symphony_adapter_common::ProcessSpec| -> Vec<String> {
+        spec.args
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect()
+    };
+
+    // `spawn_spec` pasa `-i` solo para imágenes, antes de `-`.
+    let spawn_args = args_of(a.spawn_spec(&req).unwrap());
+    assert!(
+        spawn_args
+            .windows(2)
+            .any(|w| w == ["-i", "/tmp/captura.png"]),
+        "{spawn_args:?}"
+    );
+    assert!(
+        !spawn_args.iter().any(|x| x.contains("spec.pdf")),
+        "{spawn_args:?}"
+    );
+    assert_eq!(spawn_args.last().map(String::as_str), Some("-"));
+
+    // `resume_spec` también pasa `-i` para imágenes.
+    let resume_args = args_of(
+        a.resume_spec(&ResumeRequest {
+            spawn: req.clone(),
+            cli_session_id: "thread-1".into(),
+        })
+        .unwrap(),
+    );
+    assert!(
+        resume_args
+            .windows(2)
+            .any(|w| w == ["-i", "/tmp/captura.png"]),
+        "{resume_args:?}"
+    );
+    assert!(!resume_args.iter().any(|x| x.contains("spec.pdf")));
+
+    // `frame_attachments` omite la imagen ya pasada con `-i` y cita solo el documento.
+    let framed = a.frame_attachments("revisa", &req.attachments);
+    assert!(framed.contains("spec.pdf (application/pdf)"), "{framed}");
+    assert!(!framed.contains("captura.png"), "{framed}");
+
+    // Solo imágenes → prompt sin cambios.
+    assert_eq!(a.frame_attachments("solo foto", &[img]), "solo foto");
+}

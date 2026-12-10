@@ -534,3 +534,27 @@ fn from_zen_only_the_free_models_are_registered() {
     assert!(!is_usable("opencode/gpt-5"));
     assert!(!is_usable("opencode/claude-opus-5-5"));
 }
+
+#[test]
+fn attachments_use_default_framing_for_image_and_document() {
+    use symphony_core::Attachment;
+
+    let a = adapter();
+    let mut req = request("default");
+    req.attachments = vec![
+        Attachment::from_path("/tmp/foto.png"),
+        Attachment::from_path("/tmp/guia.pdf"),
+    ];
+    let spec = a.spawn_spec(&req).unwrap();
+    let args: Vec<String> = spec
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!args.iter().any(|x| x.contains("foto.png")));
+    assert!(!args.iter().any(|x| x.contains("guia.pdf")));
+
+    let framed = a.frame_attachments("analiza", &req.attachments);
+    assert!(framed.contains("foto.png (image/png)"), "{framed}");
+    assert!(framed.contains("guia.pdf (application/pdf)"), "{framed}");
+}

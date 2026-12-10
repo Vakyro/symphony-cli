@@ -572,3 +572,25 @@ fn unit_struct_junie_adapter_delegates_pure_methods() {
             .contains("a.png (image/png)")
     );
 }
+
+#[test]
+fn attachments_use_default_framing_for_image_and_document() {
+    let a = client();
+    let mut req = request("junie-lite");
+    req.attachments = vec![
+        Attachment::from_path("/tmp/foto.png"),
+        Attachment::from_path("/tmp/guia.pdf"),
+    ];
+    let spec = a.spawn_spec(&req).unwrap();
+    let args: Vec<String> = spec
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!args.iter().any(|x| x.contains("foto.png")));
+    assert!(!args.iter().any(|x| x.contains("guia.pdf")));
+
+    let framed = a.frame_attachments("analiza", &req.attachments);
+    assert!(framed.contains("foto.png (image/png)"), "{framed}");
+    assert!(framed.contains("guia.pdf (application/pdf)"), "{framed}");
+}
