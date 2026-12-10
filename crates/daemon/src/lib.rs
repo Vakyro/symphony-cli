@@ -1,6 +1,7 @@
 //! Daemon de Symphony (`symphonyd`): dueño del estado del proyecto.
 
 pub mod attach;
+pub mod attachments;
 pub mod batch;
 pub mod brain;
 pub mod bridge;
