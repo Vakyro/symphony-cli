@@ -43,6 +43,16 @@ fn request_deadline(state: &State, req: &Request) -> Duration {
         let provider = req.params.get("provider").and_then(Value::as_str);
         return state.scheduling.hold_for(provider) + HOOK_TIMEOUT_MARGIN;
     }
+    if req.method == "usage.live"
+        || (matches!(req.method.as_str(), "providers.list" | "providers.refresh")
+            && req
+                .params
+                .get("live")
+                .and_then(Value::as_bool)
+                .unwrap_or(false))
+    {
+        return Duration::from_secs(15);
+    }
     REQUEST_TIMEOUT
 }
 
@@ -633,14 +643,15 @@ async fn dispatch(req: Request, state: &State) -> Response {
             Response::ok(req.id, json!({ "stopping": true }))
         }
         "hook.emit" => hook_emit(req, state).await,
-        "providers.list" => providers_list(req, state),
+        "providers.list" => providers_list(req, state).await,
         "usage.get" => usage_get(req, state),
+        "usage.live" => usage_live(req, state).await,
         "usage.global" => usage_global(req, state),
         "git.branches" => git_branches(req, state),
         "git.checkout" => git_checkout(req, state),
         "git.delete_branch" => git_delete_branch(req, state),
         "providers.refresh" => match refresh_providers(&state.writer).await {
-            Ok(()) => providers_list(req, state),
+            Ok(()) => providers_list(req, state).await,
             Err(e) => Response::error(req.id, "store_error", e.to_string()),
         },
         "agent.create" | "agent.spawn" => agent_create(req, state).await,
@@ -1999,6 +2010,34 @@ fn usage_get(req: Request, state: &State) -> Response {
     }
 }
 
+/// Cuotas reales en vivo por proveedor (caché de 60 s, fallo silencioso a `unknown`, P22.A4).
+async fn usage_live(req: Request, state: &State) -> Response {
+    let providers: Vec<String> = req
+        .params
+        .get("providers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| {
+            crate::quotas::KNOWN_PROVIDERS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        });
+    let snapshots = state.runtime.refresh_quotas(providers).await;
+    let now_s = crate::quotas::now_secs();
+    let payload = match state.reader.lock() {
+        Ok(conn) => crate::quotas::list_to_ipc_json(&snapshots, Some(&conn), now_s),
+        Err(_) => crate::quotas::list_to_ipc_json(&snapshots, None, now_s),
+    };
+    Response::ok(req.id, payload)
+}
+
 fn usage_global(req: Request, state: &State) -> Response {
     let user_home = symphony_core::SymphonyHome::user_for(&state.home);
     match global_usage(user_home.root()) {
@@ -2143,13 +2182,32 @@ fn git_delete_branch(req: Request, state: &State) -> Response {
     }
 }
 
-fn providers_list(req: Request, state: &State) -> Response {
+async fn providers_list(req: Request, state: &State) -> Response {
+    let live = req
+        .params
+        .get("live")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if live {
+        let ready_ids: Vec<String> = state
+            .reader
+            .lock()
+            .ok()
+            .and_then(|c| repo::ready_providers(&c).ok())
+            .unwrap_or_default();
+        if !ready_ids.is_empty() {
+            let _ = state.runtime.refresh_quotas(ready_ids).await;
+        }
+    }
     let cfg = state.bus.health_config();
-    let listed = state
-        .reader
-        .lock()
-        .ok()
-        .map(|c| crate::providers::list(&c, &cfg, now_ms()));
+    let fresh = state.runtime.fresh_quotas();
+    let now_s = crate::quotas::now_secs();
+    let listed = state.reader.lock().ok().map(|c| {
+        crate::providers::list(&c, &cfg, now_ms()).map(|mut v| {
+            crate::quotas::attach_to_providers(&mut v, &fresh, Some(&c), now_s);
+            v
+        })
+    });
     match listed {
         Some(Ok(v)) => Response::ok(req.id, json!({ "providers": v })),
         Some(Err(e)) => Response::error(req.id, "store_error", e.to_string()),
