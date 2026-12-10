@@ -182,6 +182,7 @@ fn spawn_uses_headless_stream_json_and_injects_hooks_per_invocation() {
         model: "sonnet".into(),
         prompt: "hola".into(),
         session_id: Some("7f0c7b3e-2c7e-4a58-9d9e-8e1b1c4f0a11".into()),
+        attachments: Vec::new(),
         hook: Some(hook.clone()),
         env: vec![("SYMPHONY_AGENT_ID".into(), "a1".into())],
     };
@@ -297,6 +298,7 @@ fn live_detect_and_short_turn() {
         model: "haiku".into(),
         prompt: "Reply with the single word: ok".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: None,
         env: vec![],
     };
@@ -378,6 +380,7 @@ fn shared_skills_plugin_and_extra_mcp_servers_are_registered_per_invocation() {
         model: "sonnet".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         // Sin hook no hay broker propio, pero los servidores del usuario igual se registran.
         hook: None,
         env: vec![
@@ -429,6 +432,7 @@ fn permission_mode_comes_from_the_config() {
         model: "sonnet".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: None,
         env: vec![],
     };
@@ -478,6 +482,7 @@ fn spawn_and_resume_ask_for_partial_messages() {
         model: "sonnet".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: None,
         env: vec![],
     };
@@ -507,6 +512,7 @@ fn the_symphony_harness_turns_off_claudes_own_tools() {
             model: "sonnet".into(),
             prompt: "hola".into(),
             session_id: None,
+            attachments: Vec::new(),
             hook: Some(hook.clone()),
             env,
         };

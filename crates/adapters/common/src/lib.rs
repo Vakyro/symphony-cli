@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use symphony_core::FailureType;
+use symphony_core::{Attachment, FailureType};
 pub use symphony_process::ProcessSpec;
 
 /// El primer `<dir>/<name><EXE_SUFFIX>` del `PATH` que sea un archivo.
@@ -473,6 +473,27 @@ pub fn plugin_dir(req: &SpawnRequest) -> Option<PathBuf> {
         .filter(|p| !p.as_os_str().is_empty())
 }
 
+/// `prompt` seguido de la lista de adjuntos, para CLIs sin soporte nativo (ADR-0026).
+pub fn attachments_as_text(prompt: &str, attachments: &[Attachment]) -> String {
+    if attachments.is_empty() {
+        return prompt.to_string();
+    }
+    let mut out = format!(
+        "{prompt}
+
+Archivos adjuntos (léelos con tus herramientas):"
+    );
+    for a in attachments {
+        out.push_str(&format!(
+            "
+- {} ({})",
+            a.path.display(),
+            a.mime
+        ));
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpawnRequest {
     pub worktree: PathBuf,
@@ -485,6 +506,9 @@ pub struct SpawnRequest {
     pub hook: Option<HookCommand>,
     /// Variables que heredan el CLI y sus hooks (p. ej. `SYMPHONY_AGENT_ID`).
     pub env: Vec<(String, String)>,
+    /// Imágenes y archivos del prompt (ADR-0026). Un adapter con soporte nativo los pasa en
+    /// `spawn_spec` (p. ej. `codex -i`); si no, [`ProviderAdapter::frame_attachments`] los cita.
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -535,6 +559,12 @@ pub trait ProviderAdapter: Send + Sync {
     /// lo enmarca aquí. Lo que se registra como mensaje del usuario sigue siendo el original.
     fn frame_prompt(&self, prompt: &str, _worktree: &std::path::Path) -> String {
         prompt.to_string()
+    }
+    /// El prompt con los adjuntos que el CLI **no** recibe de forma nativa (ADR-0026). Por
+    /// omisión los cita por ruta para que el agente los lea con sus herramientas. Un adapter
+    /// que los pasa como flags en `spawn_spec` devuelve aquí solo los que no soporta.
+    fn frame_attachments(&self, prompt: &str, attachments: &[Attachment]) -> String {
+        attachments_as_text(prompt, attachments)
     }
     /// Bytes a escribir en stdin para el prompt inicial.
     fn encode_prompt(&self, prompt: &str) -> Vec<u8>;
@@ -592,6 +622,7 @@ mod tests {
             model: String::new(),
             prompt: String::new(),
             session_id: None,
+            attachments: Vec::new(),
             hook: None,
             env: vec![],
         };
@@ -601,9 +632,22 @@ mod tests {
             model: String::new(),
             prompt: String::new(),
             session_id: None,
+            attachments: Vec::new(),
             hook: None,
             env: vec![(ENV_HARNESS_STYLE.into(), "normal".into())],
         };
         assert!(!harness_prompt(&req).contains("Flintstone"));
+    }
+
+    #[test]
+    fn attachments_as_text_lists_paths_or_keeps_prompt() {
+        assert_eq!(attachments_as_text("hola", &[]), "hola");
+        let t = attachments_as_text("mira", &[Attachment::from_path("/a/b.png")]);
+        assert!(t.starts_with(
+            "mira
+
+"
+        ));
+        assert!(t.contains("b.png (image/png)"));
     }
 }

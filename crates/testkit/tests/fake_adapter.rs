@@ -72,6 +72,7 @@ async fn fake_adapter_end_to_end_stream_and_hooks() {
         model: "smart".into(),
         prompt: "creá a.js".into(),
         session_id: Some("sess-1".into()),
+        attachments: Vec::new(),
         hook: Some(HookCommand {
             program: BIN.as_str().into(),
             args: vec!["record-hook".into(), hooks.display().to_string()],

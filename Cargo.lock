@@ -2819,7 +2819,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "symphony-adapter-junie"
+version = "0.9.0"
+dependencies = [
+ "serde_json",
+ "symphony-adapter-common",
+ "symphony-core",
+]
+
+[[package]]
 name = "symphony-adapter-kimi"
+version = "0.9.0"
+dependencies = [
+ "serde_json",
+ "symphony-adapter-common",
+ "symphony-core",
+]
+
+[[package]]
+name = "symphony-adapter-ollama"
 version = "0.9.0"
 dependencies = [
  "serde_json",
@@ -2919,7 +2937,9 @@ dependencies = [
  "symphony-adapter-codex",
  "symphony-adapter-common",
  "symphony-adapter-copilot",
+ "symphony-adapter-junie",
  "symphony-adapter-kimi",
+ "symphony-adapter-ollama",
  "symphony-adapter-opencode",
  "symphony-context",
  "symphony-core",

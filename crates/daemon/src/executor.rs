@@ -490,6 +490,7 @@ impl Runtime {
             model: l.cli_model.clone(),
             prompt: prompt.clone(),
             session_id: None,
+            attachments: Vec::new(),
             hook: self.hook.clone(),
             env,
         };

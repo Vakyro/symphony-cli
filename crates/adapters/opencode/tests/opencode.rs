@@ -35,6 +35,7 @@ fn request(model: &str) -> SpawnRequest {
         model: model.into(),
         prompt: "hola".into(),
         session_id: Some("00000000-0000-4000-8000-000000000000".into()),
+        attachments: Vec::new(),
         hook: None,
         env: vec![("SYMPHONY_AGENT_ID".into(), "a1".into())],
     }

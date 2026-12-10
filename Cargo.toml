@@ -23,6 +23,8 @@ members = [
     "crates/adapters/antigravity",
     "crates/adapters/copilot",
     "crates/adapters/opencode",
+    "crates/adapters/junie",
+    "crates/adapters/ollama",
     "crates/testkit",
     "examples/plugins/validator-todo-check",
     "xtask",

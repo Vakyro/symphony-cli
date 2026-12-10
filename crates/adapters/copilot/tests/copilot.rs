@@ -32,6 +32,7 @@ fn request(model: &str, session_id: Option<&str>) -> SpawnRequest {
         model: model.into(),
         prompt: "hola".into(),
         session_id: session_id.map(str::to_string),
+        attachments: Vec::new(),
         hook: None,
         env: vec![],
     }

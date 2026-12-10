@@ -1,5 +1,7 @@
 # STATUS — Symphony CLI
 
+**2026-12-09 (P22):** rama `phase/p22-multimodal-junie-ollama` (desde p21). Fase 0 hecha: contrato de adjuntos (`core::Attachment`, `SpawnRequest.attachments`, `frame_attachments`), ADR-0026, esqueletos de los adapters Junie y Ollama registrados. Siguiente: Fase 1 (cuotas) y Ola 1 (A1 Ollama, A2 Junie). Plan: `docs/progress/PLAN-P22-2026-12-09.md`.
+
 **2026-12-03 (P21):** rama `phase/p21-chat-y-agentes-efimeros`: chat con `/` y `@`, agentes efímeros en barra lateral, Laya bajo demanda. Detalle: `PLAN-ACTUALIZACION-2026-12-03.md`. Sin merge a `main`.
 
 **Actualizado:** 2026-11-07 · instalado `0.9.0` (`135a06c`, P19.S1–S3 y S6 en la rama) en `~/.cargo/bin` y en `~/.symphony-stable`; avance ~82 % hacia v1.0.0, detalle en `docs/progress/REPORTE-2026-11-07.md`. (Anterior: 2026-10-31 · por kimi-cli/kimi · P19.S2 implementado en el worktree `agent-110`)

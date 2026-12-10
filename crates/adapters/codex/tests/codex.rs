@@ -152,6 +152,7 @@ fn spawn_reads_prompt_from_stdin_and_injects_hooks_with_c() {
         model: "gpt-5.6-luna".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: Some(hook.clone()),
         env: vec![("SYMPHONY_AGENT_ID".into(), "a1".into())],
     };
@@ -298,6 +299,7 @@ fn extra_mcp_servers_become_c_overrides() {
         model: "gpt-5.6-luna".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: None,
         env: vec![(
             "SYMPHONY_MCP_EXTRA".into(),
@@ -361,6 +363,7 @@ fn sandbox_comes_from_the_config() {
         model: "gpt-5.6-luna".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: None,
         env: vec![],
     };
@@ -389,6 +392,7 @@ fn the_symphony_harness_turns_off_codexs_own_tools() {
             model: "gpt-6-luna".into(),
             prompt: "hola".into(),
             session_id: None,
+            attachments: Vec::new(),
             hook: Some(hook.clone()),
             env,
         };
@@ -426,6 +430,7 @@ fn the_harness_keeps_codexs_tools_when_there_is_no_broker() {
         model: "gpt-6-luna".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: None,
         env: vec![("SYMPHONY_HARNESS".into(), "1".into())],
     };
