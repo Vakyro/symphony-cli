@@ -11,6 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 symphony-adapter-common = { path = "../common" }
 symphony-core = { path = "../../core" }
-serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

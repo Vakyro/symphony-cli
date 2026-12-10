@@ -75,6 +75,7 @@ criterion = { version = "0.8.2", default-features = false }
 processkit = { version = "3.3", features = ["limits", "stats"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system", "disk"] }
 ratatui = "0.30.2"
+base64 = "0.22.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
