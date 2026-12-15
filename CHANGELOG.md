@@ -2,7 +2,7 @@
 
 Cambios de Symphony CLI por versión. Se genera con `git cliff` (config en `cliff.toml`).
 
-## [0.9.0] - 2026-10-27
+## [0.9.0] - 2026-12-15
 
 ### Funcionalidades
 
@@ -51,6 +51,34 @@ Cambios de Symphony CLI por versión. Se genera con `git cliff` (config en `clif
 - [P13.S4] retención de events y resource_samples al arrancar el daemon
 - [P13.S3] checkpoint corrupto: se marca, se avisa y el handoff usa el anterior
 - [P13.S4] completar harness E2E de benchmark (STACK 25.2)
+- [P13.S4] aviso de disco casi lleno en el Recovery Center
+- [P13.X] el scheduler frena lo pesado con el disco casi lleno
+- [P13.X] guardia de aislamiento: vigila el repo principal y confina el shell del harness
+- [P17.S1] tema de marca morado apagado en la TUI
+- [P17.S1] barra de estado siempre visible y responsive
+- [P17.S2] resumen de ediciones por archivo en la vista Cambios y prueba del streaming
+- [P17.S3] arte de arranque y «para empezar» en proyectos nuevos
+- [P17.S3] atajos con '?' y recuadro de version local (S3b)
+- [P17.S4] termina la mascota de piano
+- [P17.S5] IPC agent.processes: shell observable con salida en vivo
+- [P17.S6] agrega IPC de uso global y ramas
+- [P17.S5] agrega pestaña de procesos en la TUI
+- [P17.S6] vistas de avance, ramas y status global en la TUI
+- [P17.S8] colorear marcadores explícitos del chat
+- [P17.S8] enseña marcadores en el prompt del harness
+- [P18.S1] benchmark fijo de tokens de contexto
+- [P18.S2] activa Flintstone por defecto en el harness
+- [P18.S5] actualiza init de proyectos
+- [P18.S4] grafo del proyecto al iniciar con refresco por fase
+- [P18.S6] segundo cerebro del daemon en .symphony/brain/
+- [P18.S3] compactacion automatica al tope de tareas por sesion
+- [P19.S1] implementar decisiones tipadas y backend HTTP local
+- *(routing)* [P19.S2] perfiles de orquestación automática en router y migración
+- [P19.S2] resolución de @automatic y cascada del backend de decisión
+- [P19.S3] create_planner elige el planeador con @best-reasoning
+- [P19.S4-S5] delegación por tarea, /orchester y autoarranque del puente de Laya
+- [P21] chat con / y @, agentes efímeros con nombre en la barra lateral y Laya bajo demanda
+- [P21] modelos reales de Antigravity y OpenCode gratis, agentes sin MCP del usuario
 
 ### Correcciones
 
@@ -85,6 +113,41 @@ Cambios de Symphony CLI por versión. Se genera con `git cliff` (config en `clif
 - [P13.S5] soporte de error no reconocido en result de Claude con TurnFinished
 - [P13.S5] uso de has_token en Claude y Codex para evitar falsos positivos de errores
 - [P13.S5] priorizar límites transitorios sobre cuota en kimi, antigravity, copilot y opencode
+- [P13.S1] las llamadas shell del harness guardan su comando
+- [P13.S5] excluir variables internas en adapters y cerrar auditoría
+- [P13.S1] el harness no escribe en el repo del proyecto fuera del worktree del agente
+- [P13.S8] Cargo.lock de la GUI con la versión 0.9.0
+- [P13.S8] la CPU no mantiene vivo para siempre a un CLI que no escribe nada
+- [P13.S3] el watchdog del runtime no mantiene vivo al runtime reabierto (fuga del soak)
+- [P13.S5] una config ilegible detiene el arranque del daemon en vez de caer a los permisos predeterminados
+- [P13.S5] agent.create rechaza un depends_on inválido con invalid_params
+- [P13.S5] usage.get valida days y calcula el intervalo con aritmética comprobada
+- [P13.S5] revertir solo worktree y rama creados por este intento
+- [P13.S5] condicionar NoHeartbeat del watchdog al run observado
+- [P13.S5] el IPC de hook.emit cubre la retención del scheduler y su cierre no se cancela
+- [P13.S8] retener el Watchers temporal para que el rescan pode el índice antes de soltarlo
+- [P13.S8] los tests del CLI esperan a que el daemon muera de verdad antes de salir
+- [P13.S8] los tests restantes del CLI también esperan al cierre del daemon
+- [P13.S8] el test de depends_on ya no depende de los proveedores de la maquina
+- [P17] arregla gate tras integrar S4+S5+S6 en phase/p17-tui
+- [P17] el guard del shell no confunde expresiones de sed/grep con rutas absolutas
+- [P17] el guard del shell tambien acepta expresiones de sed con \, coma o #
+- [P17.S7] separa el uso global por proyecto
+- [P17.S7] el protocolo IPC sigue en v1
+- [P18.S1] conserva apertura del handoff
+- [P18.S7] revision de cierre: grafo fuera de /compact, project.toml de init con efecto, dedup del handoff y chat.get sin reconstruir el grafo
+- [P18.S7] estabiliza test rate limit bajo carga
+- [P18.S7] tolera completion concurrente al detener agentes
+- [P21] apagar los modelos de pago de OpenCode Zen ya registrados
+- [v0.9.0] dependencias sin vulnerabilidades y gate de docs en verde
+
+### Rendimiento
+
+- [P18.S1] evita repetir objetivo y plan en el handoff
+- [P18.S1] registra segundo gate fallido y relevo de recortes
+- [P18.S1] conserva la apertura al deduplicar el handoff
+- [P18.S1] benchmark de handoff con fixtures realistas y nueva linea base
+- [P18.S1] recortes deterministas del handoff en BALANCED y tabla antes/despues
 
 ### Refactor
 
@@ -100,6 +163,7 @@ Cambios de Symphony CLI por versión. Se genera con `git cliff` (config en `clif
 - [P13.S2] targets de fuzzing y propiedades proptest
 - [P13.S3] prueba de larga duración con reinicios
 - [P13.S5] el límite de 5 h de Kimi es cuota aunque traiga 429
+- [P18.S3] verifica compactación live de Codex
 
 ### Build y CI
 
@@ -112,6 +176,11 @@ Cambios de Symphony CLI por versión. Se genera con `git cliff` (config en `clif
 - [P13.S5] docs bloqueante: lychee excluye los prompts grabados del spike
 - [P13.S5] typos: condicional
 - [P13.S5] typos: secretas
+- [P13.S5] typos: rige
+
+### T-66
+
+- Ola 0 (docs): 1) Actualiza PLAN.md y docs/progress/STATUS.md: P17.S4 pasa a ser un mini piano de una octava (no fuegos artificiales); P20.S3 vista Habbo sale del plan y queda como idea futura; aclara que P19 usa Laya por defecto con backend enchufable y que Symphony no trae Python; anota que Antigravity esta sin cuota ~48 h desde 2026-10-29. Lee docs/progress/DECISIONES-2026-10-29.md y docs/progress/PLAN-EJECUCION-2026-10-29.md. 2) Escribe docs/adr/0022-status-global.md (formato de los ADR existentes, espanol): lectura de datos de uso ENTRE proyectos para la pantalla status global (enmienda de ADR-0018): que se lee, de donde (cada .symphony por proyecto, solo lectura, lista de proyectos en ~/.symphony), que NO se mezcla, y privacidad (sin telemetria). Solo docs; no corras cargo.
 ## [0.5.0] - 2026-10-02
 
 ### Funcionalidades
