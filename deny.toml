@@ -5,6 +5,10 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+ignore = [
+    # humantime sin mantenimiento: solo entra por trycmd (dev-dependency de los tests de la CLI), no va en los binarios.
+    { id = "RUSTSEC-2026-0542", reason = "solo dev-dependency vía trycmd" },
+]
 
 [licenses]
 allow = [
