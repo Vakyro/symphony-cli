@@ -696,6 +696,7 @@ impl Runtime {
             chat: false,
             depends_on: Vec::new(),
             review: true,
+            plan_only: false,
         };
         let created = self.create_agent(req).await.map_err(|e| e.to_string())?;
         let reviewer = created.agent_id;

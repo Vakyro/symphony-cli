@@ -165,6 +165,7 @@ impl SymphonyHome {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub decision: crate::DecisionConfig,
     pub performance: PerformanceConfig,
     pub retention: RetentionConfig,
     pub routing: RoutingConfig,
@@ -513,7 +514,24 @@ animations = true
 "#;
 
 impl Config {
+    /// Resuelve únicamente [decision]; los campos ausentes del proyecto heredan.
+    pub fn decision_for_project(&self, root: &Path) -> Result<crate::DecisionConfig, ConfigError> {
+        let project = load_project(root)?;
+        self.decision
+            .with_project(project.as_ref().and_then(|p| p.decision.as_ref()))
+            .map_err(|message| ConfigError::Invalid {
+                path: project_config_path(root),
+                message,
+            })
+    }
+
     fn validate(&self, path: &Path) -> Result<(), ConfigError> {
+        self.decision
+            .validate()
+            .map_err(|message| ConfigError::Invalid {
+                path: path.to_path_buf(),
+                message,
+            })?;
         let invalid = |message: String| ConfigError::Invalid {
             path: path.to_path_buf(),
             message,
@@ -610,6 +628,8 @@ impl Config {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
+    #[serde(default)]
+    pub decision: Option<crate::DecisionOverride>,
     pub project: ProjectSection,
     #[serde(default)]
     pub routing: Option<RoutingConfig>,
@@ -860,7 +880,13 @@ pub fn load_or_create(home: &SymphonyHome) -> Result<Config, ConfigError> {
 
 pub fn load_project(project_root: &Path) -> Result<Option<ProjectConfig>, ConfigError> {
     let path = project_config_path(project_root);
-    read(&path)?.map(|t| parse(&path, &t)).transpose()
+    let project: Option<ProjectConfig> = read(&path)?.map(|t| parse(&path, &t)).transpose()?;
+    if let Some(p) = &project {
+        crate::DecisionConfig::default()
+            .with_project(p.decision.as_ref())
+            .map_err(|message| ConfigError::Invalid { path, message })?;
+    }
+    Ok(project)
 }
 
 /// Decisiones del First-run (FLOW §4.2) que se guardan en `project.toml`.
@@ -940,6 +966,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = SymphonyHome::at(dir.path().join(".symphony"));
         (dir, home)
+    }
+
+    #[test]
+    fn decision_hereda_campos_del_usuario_y_valida() {
+        let (dir, home) = home();
+        load_or_create(&home).unwrap();
+        let global = set_value(&home, "decision.backend", "http".into()).unwrap();
+        assert_eq!(
+            global.decision_for_project(dir.path()).unwrap(),
+            global.decision
+        );
+        let path = project_config_path(dir.path());
+        let base = "[project]\nname = \"x\"\ndefault_branch = \"main\"\n";
+        std::fs::write(&path, format!("{base}[decision]\ntimeout_ms = 42\n")).unwrap();
+        let resolved = global.decision_for_project(dir.path()).unwrap();
+        assert_eq!(resolved.backend, crate::DecisionBackend::Http);
+        assert_eq!(resolved.url, global.decision.url);
+        assert_eq!(resolved.timeout_ms, 42);
+        std::fs::write(&path, format!("{base}[decision]\nbackend = \"none\"\n")).unwrap();
+        assert_eq!(
+            global.decision_for_project(dir.path()).unwrap().backend,
+            crate::DecisionBackend::None
+        );
+        for value in [
+            "timeout_ms = 0",
+            "url = \"http://example.com/\"",
+            "backend = \"otro\"",
+        ] {
+            std::fs::write(&path, format!("{base}[decision]\n{value}\n")).unwrap();
+            assert!(global.decision_for_project(dir.path()).is_err());
+        }
+        assert!(set_value(&home, "decision.timeout_ms", 0.into()).is_err());
+        assert!(set_value(&home, "decision.url", "http://localhost/".into()).is_err());
     }
 
     #[test]

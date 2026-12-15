@@ -9,7 +9,7 @@ use symphony_adapter_common::{
     AgentEvent, HookCommand, ProviderAdapter, ResumeRequest, SpawnRequest, ToolKind,
 };
 use symphony_adapter_opencode::{
-    OpenCodeAdapter, canonical_id, fixtures_dir, mcp_config, parse_models, run_config,
+    OpenCodeAdapter, canonical_id, fixtures_dir, is_usable, mcp_config, parse_models, run_config,
 };
 use symphony_core::FailureType;
 
@@ -518,4 +518,18 @@ fn the_free_limit_of_opencode_2_is_a_quota_with_its_reset() {
         ),
         "{ev:?}"
     );
+}
+
+#[test]
+fn from_zen_only_the_free_models_are_registered() {
+    for m in [
+        "opencode/big-pickle",
+        "opencode/flint-40b-free",
+        "ollama/gemma3:1b",
+        "opencode-go/glm-5.3",
+    ] {
+        assert!(is_usable(m), "{m}");
+    }
+    assert!(!is_usable("opencode/gpt-5"));
+    assert!(!is_usable("opencode/claude-opus-5-5"));
 }

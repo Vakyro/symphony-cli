@@ -260,6 +260,7 @@ fn req_model(e: &Env, title: &str, model: &str) -> CreateAgent {
         chat: false,
         depends_on: Vec::new(),
         review: false,
+        plan_only: false,
     }
 }
 

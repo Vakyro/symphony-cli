@@ -102,7 +102,7 @@ async fn live_journey_a_with_claude_code() {
         d.key(KeyCode::Enter).await;
     }
     d.until("init", |a| {
-        matches!(a.screen, Screen::Home | Screen::ProviderSetup) && a.initialized()
+        matches!(a.screen, Screen::Chat | Screen::ProviderSetup) && a.initialized()
     })
     .await;
     println!("── Proveedores detectados\n{}", draw(&d.app));
@@ -195,7 +195,7 @@ async fn live_journey_a_with_claude_code() {
     println!("── Historial\n{}", draw(&d.app));
 
     d.key(KeyCode::Esc).await;
-    d.until("home", |a| a.screen == Screen::Home && !a.agents.is_empty())
+    d.until("chat", |a| a.screen == Screen::Chat && !a.agents.is_empty())
         .await;
     println!("── Inicio\n{}", draw(&d.app));
     assert!(d.events > 0, "no llegó ningún evento del bus");

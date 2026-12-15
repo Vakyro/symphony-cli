@@ -17,7 +17,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use symphony_adapter_common::{
@@ -33,12 +32,6 @@ const DEFAULT_MODEL: &str = "default";
 const OWN_PROVIDER: &str = "opencode";
 /// Tope de modelos registrados: con muchas credenciales `opencode models` lista miles.
 const MODELS_MAX: usize = 200;
-/// Cuánto vale la lista guardada antes de pedirla de nuevo.
-const MODELS_TTL: Duration = Duration::from_secs(24 * 3600);
-/// Tras este tiempo una consulta lanzada ya terminó (`opencode models` tarda ~7 s).
-const MODELS_SETTLE: Duration = Duration::from_secs(30);
-/// Una consulta que sigue sin terminar tras esto se da por colgada.
-const MODELS_STALE: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Default)]
 pub struct OpenCodeAdapter {
@@ -71,6 +64,15 @@ pub fn parse_models(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// De OpenCode Zen (`opencode/…`) solo sirven los gratis: los de pago fallan con 402 si la cuenta
+/// no tiene saldo y ensucian el router. Los de otros proveedores (tus credenciales) pasan todos.
+pub fn is_usable(cli_model: &str) -> bool {
+    match cli_model.split_once('/') {
+        Some((OWN_PROVIDER, m)) => m.ends_with("-free") || m == "big-pickle",
+        _ => true,
+    }
 }
 
 fn tool_kind(name: &str) -> ToolKind {
@@ -270,56 +272,15 @@ fn default_models_cache() -> Option<PathBuf> {
     std::env::home_dir().map(|h| h.join(".symphony/cache/opencode-models.txt"))
 }
 
-/// Los modelos guardados. Si la lista falta o es más vieja que [`MODELS_TTL`], pide una nueva
-/// **sin esperarla**: lanza `opencode models` suelto, con la salida a `<cache>.tmp`, y la próxima
-/// llamada (otro arranque o `providers refresh`) la promueve a la lista vigente. Así el proceso
-/// que la pidió puede morir sin perderla, y un solo lanzamiento a la vez (el `.tmp` se crea con
-/// `create_new`).
 fn cached_models(binary: &Path, cache: Option<&Path>) -> Vec<String> {
-    let Some(path) = cache.map(Path::to_path_buf).or_else(default_models_cache) else {
-        return Vec::new();
-    };
-    let tmp = path.with_extension("tmp");
-    let age = |p: &Path| {
-        std::fs::metadata(p)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|m| m.elapsed().ok())
-    };
-    // Una consulta anterior ya terminó (tarda ~7 s): se promueve si salió bien, y se descarta si no.
-    if age(&tmp).is_some_and(|a| a > MODELS_SETTLE) {
-        let done = std::fs::read_to_string(&tmp).is_ok_and(|t| !parse_models(&t).is_empty());
-        if done {
-            let _ = std::fs::rename(&tmp, &path);
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    }
-    if age(&path).is_none_or(|a| a > MODELS_TTL) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        // `create_new` hace de cerrojo entre procesos. Un `.tmp` colgado (> 10 min) se limpia.
-        if age(&tmp).is_some_and(|a| a > MODELS_STALE) {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        if let Ok(out) = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
-            let started = Command::new(binary)
-                .arg("models")
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(out))
-                .stderr(Stdio::null())
-                .spawn();
-            if started.is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
-    }
-    std::fs::read_to_string(&path)
+    cache
+        .map(Path::to_path_buf)
+        .or_else(default_models_cache)
+        .and_then(|path| {
+            symphony_adapter_common::cached_models_output(binary, &path, |t| {
+                !parse_models(t).is_empty()
+            })
+        })
         .map(|t| parse_models(&t))
         .unwrap_or_default()
 }
@@ -378,11 +339,16 @@ impl ProviderAdapter for OpenCodeAdapter {
             .ok()
             .map(|b| cached_models(&b, self.models_cache.as_deref()))
             .unwrap_or_default();
-        out.extend(listed.into_iter().map(|m| ModelInfo {
-            id: canonical_id(&m),
-            display_name: format!("OpenCode · {m}"),
-            cli_model_id: m,
-        }));
+        out.extend(
+            listed
+                .into_iter()
+                .filter(|m| is_usable(m))
+                .map(|m| ModelInfo {
+                    id: canonical_id(&m),
+                    display_name: format!("OpenCode · {m}"),
+                    cli_model_id: m,
+                }),
+        );
         out
     }
 

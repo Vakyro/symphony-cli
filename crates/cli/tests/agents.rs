@@ -69,19 +69,19 @@ fn agent_lifecycle_cli_commands() {
     // 1. Spawn agente con decide_later (por defecto si no hay modelo)
     let (ok, stdout, stderr) = symphony(&home, &repo, &["spawn", "Agregar autenticación"]);
     assert!(ok, "spawn falló: {stdout}\n{stderr}");
-    assert!(stdout.contains("agente #1 creado"), "salida: {stdout}");
+    assert!(stdout.contains("agente allegro creado"), "salida: {stdout}");
     assert!(stdout.contains("READY"), "salida: {stdout}");
 
     // 2. Listar agentes
     let (ok, stdout, stderr) = symphony(&home, &repo, &["agents"]);
     assert!(ok, "agents falló: {stdout}\n{stderr}");
-    assert!(stdout.contains("#1"), "salida: {stdout}");
+    assert!(stdout.contains("allegro"), "salida: {stdout}");
     assert!(stdout.contains("Agregar autenticación"), "salida: {stdout}");
 
     // 3. Inspeccionar agente
     let (ok, stdout, stderr) = symphony(&home, &repo, &["inspect", "1"]);
     assert!(ok, "inspect falló: {stdout}\n{stderr}");
-    assert!(stdout.contains("AGENTE #1"), "salida: {stdout}");
+    assert!(stdout.contains("AGENTE allegro"), "salida: {stdout}");
     assert!(stdout.contains("Agregar autenticación"), "salida: {stdout}");
     assert!(stdout.contains("worktree:"), "salida: {stdout}");
 
@@ -106,24 +106,31 @@ fn agent_lifecycle_cli_commands() {
     // 8. Spawn agente 2 y terminarlo con kill (READY -> CANCELLED)
     let (ok, stdout, stderr) = symphony(&home, &repo, &["spawn", "Segunda tarea"]);
     assert!(ok, "spawn #2 falló: {stdout}\n{stderr}");
-    assert!(stdout.contains("agente #2 creado"), "salida: {stdout}");
+    assert!(stdout.contains("agente adagio creado"), "salida: {stdout}");
 
     let (ok, stdout, stderr) = symphony(&home, &repo, &["kill", "2"]);
     assert!(ok, "kill falló: {stdout}\n{stderr}");
     assert!(stdout.contains("terminado"), "salida: {stdout}");
 
-    // 9. Listar activos (debe estar vacío) vs all (debe incluir 1 y 2)
-    let (ok, stdout, stderr) = symphony(&home, &repo, &["agents"]);
-    assert!(ok, "agents falló: {stdout}\n{stderr}");
-    assert!(
-        stdout.contains("No hay agentes activos."),
-        "salida: {stdout}"
-    );
-
-    let (ok, stdout, stderr) = symphony(&home, &repo, &["agents", "--all"]);
-    assert!(ok, "agents --all falló: {stdout}\n{stderr}");
-    assert!(stdout.contains("#1"), "salida: {stdout}");
-    assert!(stdout.contains("#2"), "salida: {stdout}");
+    // 9. Efímeros: los dos desaparecen (también de `--all`) y dejan su resumen en SYMPHONY.md.
+    // El retiro es asíncrono: se espera a que termine.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let (ok, stdout, stderr) = symphony(&home, &repo, &["agents", "--all"]);
+        assert!(
+            ok,
+            "agents --all falló: {stdout}
+{stderr}"
+        );
+        if stdout.contains("No hay agentes activos.") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "salida: {stdout}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let md = std::fs::read_to_string(repo.join(".symphony/SYMPHONY.md")).unwrap();
+    assert!(md.contains("**allegro**"), "{md}");
+    assert!(md.contains("**adagio**"), "{md}");
 
     // 10. Cleanup daemon
     let stopped = stop_daemon(&home);

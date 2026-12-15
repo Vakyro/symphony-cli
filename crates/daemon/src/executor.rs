@@ -450,6 +450,9 @@ impl Runtime {
                     .to_string(),
             ),
         ];
+        if !self.task_is_chat(l.task_id) {
+            env.push((symphony_adapter_common::ENV_LEAN.into(), "1".into()));
+        }
         // Harness de Symphony (ADR-0019): el modelo trabaja con las herramientas del broker.
         let harness =
             symphony_core::load_or_create(&symphony_core::SymphonyHome::user_for(&self.home))
@@ -1155,10 +1158,15 @@ impl Runtime {
             })
             .collect();
         let same = agent.failover_policy == FailoverPolicy::SameProvider;
+        let task = repo::get_task(c, agent.task_id)
+            .map(|t| t.title)
+            .unwrap_or_default();
         let mut choose = crate::routing::Choose {
             profile: profile.clone(),
             only_provider: same.then(|| current_provider.to_string()),
             needed_context,
+            task: Some(task),
+            decide: self.decision_model(),
             ..Default::default()
         };
         if rotate {
@@ -1644,9 +1652,16 @@ impl Runtime {
             if crate::routing::profile_weights(c, &profile_name)?.is_none() {
                 return Ok(None);
             }
+            // El texto de la tarea resuelve `@automatic` y alimenta al backend de decisión.
+            let task = repo::get_agent(c, agent_id)
+                .ok()
+                .and_then(|a| repo::get_task(c, a.task_id).ok())
+                .map(|t| t.title);
             let choose = crate::routing::Choose {
                 profile: profile_name.clone(),
                 needed_context: needed,
+                task,
+                decide: self.decision_model(),
                 ..Default::default()
             };
             Ok(Some(self.evaluate(c, &choose)?))
@@ -2397,6 +2412,7 @@ impl Runtime {
             "agent": {
                 "id": agent.id.to_string(),
                 "number": agent.number,
+                "name": symphony_core::agent_name(agent.number),
                 "project_id": agent.project_id.to_string(),
                 "session_id": agent.session_id.to_string(),
                 "state": agent.state.as_str(),

@@ -26,6 +26,7 @@ Commands:
   suggestion     Sugerencias de cambio de modelo (nunca se aplican solas)
   plugin         Plugins instalados en `~/.symphony/plugins` (validators y context transformers)
   review         Pide a un review agent que revise el trabajo de un agente (solo recomienda; no integra)
+  orchester      Orquesta una tarea grande: un planeador escribe el plan, lo apruebas y se lanza un lote
   chat           El chat general del proyecto (la rama `symphony/chat`)
   diff           Muestra el git diff del worktree del agente contra su commit base
   logs           Muestra el historial de mensajes/conversación del agente

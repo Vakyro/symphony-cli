@@ -28,6 +28,8 @@ pub struct AntigravityAdapter {
     pub binary: Option<PathBuf>,
     /// `true`: `--dangerously-skip-permissions` (el agente puede ejecutar cualquier comando).
     pub skip_permissions: bool,
+    /// Donde se guarda lo que lista `agy models`; `None` = `~/.symphony/cache/…`.
+    pub models_cache: Option<PathBuf>,
 }
 
 fn tool_kind(name: &str) -> ToolKind {
@@ -191,6 +193,32 @@ impl AntigravityAdapter {
     }
 }
 
+/// La salida de `agy models`: `slug<TAB>Nombre` por línea. Solo los modelos de un fabricante
+/// conocido por su prefijo (los `…-orchestrator…` no son modelos).
+pub fn parse_models(text: &str) -> Vec<ModelInfo> {
+    text.lines()
+        .filter_map(|line| {
+            let (slug, name) = line.trim().split_once('\t')?;
+            let (vendor, vendor_name) = if slug.contains("orchestrator") {
+                return None;
+            } else if slug.starts_with("gemini-") {
+                ("google", "Google")
+            } else if slug.starts_with("claude-") {
+                ("anthropic", "Anthropic")
+            } else if slug.starts_with("gpt-") {
+                ("openai", "OpenAI")
+            } else {
+                return None;
+            };
+            Some(ModelInfo {
+                id: format!("{vendor}/{slug}"),
+                cli_model_id: slug.to_string(),
+                display_name: format!("{} · {vendor_name}", name.trim()),
+            })
+        })
+        .collect()
+}
+
 impl ProviderAdapter for AntigravityAdapter {
     fn provider_id(&self) -> &'static str {
         "google"
@@ -229,7 +257,27 @@ impl ProviderAdapter for AntigravityAdapter {
     /// Todos los que lista `agy models` (agy 1.4.7, 2026-10-23), con el proveedor de cada modelo
     /// en el id y en el nombre. Leo habilitó los de Anthropic y OpenAI el 2026-10-24.
     /// ponytail: lista fija; si `agy` vuelve a rotar modelos, pedirla a `agy models` con caché.
+    /// Lo que lista `agy models` (guardado un día); la lista fija solo mientras no la haya:
+    /// con ella fija, un modelo retirado mataba al agente al arrancar (SYM-01).
     fn list_models(&self) -> Vec<ModelInfo> {
+        let cache = self
+            .models_cache
+            .clone()
+            .or_else(|| std::env::home_dir().map(|h| h.join(".symphony/cache/agy-models.txt")));
+        let listed = self
+            .binary()
+            .ok()
+            .zip(cache)
+            .and_then(|(b, path)| {
+                symphony_adapter_common::cached_models_output(&b, &path, |t| {
+                    !parse_models(t).is_empty()
+                })
+            })
+            .map(|t| parse_models(&t))
+            .unwrap_or_default();
+        if !listed.is_empty() {
+            return listed;
+        }
         [
             (
                 "google",

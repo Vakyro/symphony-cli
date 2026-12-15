@@ -189,6 +189,13 @@ impl ClaudeAdapter {
                 .arg("--allowedTools")
                 .arg(allowed.join(","));
         }
+        if req
+            .env
+            .iter()
+            .any(|(k, _)| k == symphony_adapter_common::ENV_LEAN)
+        {
+            spec = spec.arg("--strict-mcp-config");
+        }
         // Skills compartidas como plugin de sesión: sin tocar el repo ni `~/.claude`.
         if let Some(dir) = symphony_adapter_common::plugin_dir(req) {
             spec = spec.arg("--plugin-dir").arg(dir);

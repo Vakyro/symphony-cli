@@ -3,9 +3,13 @@
 
 mod ansi;
 mod config;
+mod decision;
 mod enums;
+pub use decision::{DecisionBackend, DecisionConfig, DecisionOverride, loopback_endpoint};
 mod health;
 mod ids;
+mod names;
+pub use names::{agent_name, agent_number};
 pub mod learning;
 mod redact;
 mod transitions;

@@ -152,7 +152,7 @@ fn file_db_has_the_schema_and_pragmas() {
         })
         .unwrap()
     };
-    assert_eq!(pragma("user_version"), "8");
+    assert_eq!(pragma("user_version"), "9");
     assert_eq!(pragma("journal_mode"), "wal");
     assert_eq!(pragma("foreign_keys"), "1");
     assert_eq!(pragma("synchronous"), "1"); // NORMAL
@@ -170,7 +170,7 @@ fn file_db_has_the_schema_and_pragmas() {
     assert_eq!(
         conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
 }
 
@@ -368,7 +368,7 @@ fn migration_002_keeps_v01_data_and_adds_the_pending_foreign_keys() {
         ("acct-anthropic", "QUOTA_EXHAUSTED")
     );
     assert_eq!(count("SELECT COUNT(*) FROM provider_accounts"), 2);
-    assert_eq!(count("SELECT COUNT(*) FROM profiles WHERE builtin = 1"), 10);
+    assert_eq!(count("SELECT COUNT(*) FROM profiles WHERE builtin = 1"), 15);
 
     // Las FKs nuevas existen (y las de las hijas siguen apuntando a las tablas reconstruidas).
     let fk_targets = |table: &str| -> Vec<String> {
@@ -941,4 +941,43 @@ fn checkpoint_base_skips_invalid_checkpoints() {
     let base = repo::checkpoint_base(&conn, agent).unwrap().unwrap();
     assert_eq!(base.objective, "uno", "título de la tarea");
     assert_eq!(base.next_step, None);
+}
+
+#[test]
+fn forget_agent_drops_its_memory_but_keeps_runs_and_other_agents() {
+    let conn = seeded();
+    let a = symphony_core::AgentId::new();
+    let id = a.to_string();
+    insert_agent(&conn, &id, "t1", 1, "COMPLETED").unwrap();
+    insert_agent(&conn, "otro", "t2", 2, "RUNNING").unwrap();
+    insert_run(&conn, "r1", &id, 1, Some(5)).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO checkpoints (id, agent_id, run_id, seq, objective, created_at) VALUES ('c1','{id}','r1',1,'x',0);
+         UPDATE agent_runs SET start_checkpoint_id = 'c1' WHERE id = 'r1';
+         INSERT INTO messages (id, agent_id, run_id, role, content, created_at) VALUES ('m1','{id}','r1','USER','hola',1);
+         INSERT INTO messages (id, agent_id, role, content, created_at) VALUES ('m2','otro','USER','sigo',1);
+         INSERT INTO events (project_id, agent_id, run_id, type, source, payload_json, occurred_at) VALUES ('p1','{id}','r1','AgentStarted','HOOK','{{}}',0);"
+    ))
+    .unwrap();
+    crate::repo::forget_agent(&conn, a, 9).unwrap();
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(
+        count("SELECT COUNT(*) FROM messages"),
+        1,
+        "solo queda la del otro agente"
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM checkpoints"), 0);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM events WHERE agent_id IS NOT NULL"),
+        0
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM agent_runs WHERE start_checkpoint_id IS NULL"),
+        1
+    );
+    assert_eq!(count("SELECT archived_at FROM agents WHERE number = 1"), 9);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM agents WHERE archived_at IS NULL"),
+        1
+    );
 }

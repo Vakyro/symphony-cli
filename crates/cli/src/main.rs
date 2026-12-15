@@ -2,6 +2,7 @@ mod client;
 mod harness;
 mod hook;
 mod mcp;
+mod orchester;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -164,6 +165,23 @@ enum Cmd {
         #[arg(long, conflicts_with = "model")]
         profile: Option<String>,
     },
+    /// Orquesta una tarea grande: un planeador escribe el plan, lo apruebas y se lanza un lote.
+    Orchester {
+        /// Qué orquestar.
+        message: String,
+        /// Esfuerzo para todas las tareas: barato, producido o razonado (por defecto, por tarea).
+        #[arg(long)]
+        effort: Option<String>,
+        /// Profile del planeador (por defecto `@best-reasoning`).
+        #[arg(long)]
+        profile: Option<String>,
+        /// Lanza sin pedir confirmación.
+        #[arg(short, long)]
+        yes: bool,
+        /// Agentes simultáneos como máximo.
+        #[arg(long)]
+        max_parallel: Option<usize>,
+    },
     /// El chat general del proyecto (la rama `symphony/chat`).
     Chat {
         #[command(subcommand)]
@@ -217,6 +235,8 @@ enum Cmd {
 enum ProvidersCmd {
     /// Vuelve a detectar los CLIs instalados.
     Refresh,
+    /// Los modelos de cada proveedor, con el id que acepta `-m`.
+    Models,
 }
 
 #[derive(Subcommand)]
@@ -560,6 +580,20 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
             };
             shared_command(home, method, toggle, "skill").await?;
         }
+        Some(Cmd::Providers {
+            action: Some(ProvidersCmd::Models),
+        }) => {
+            let mut conn = client::connect_or_start(home).await?;
+            let res = client::call(&mut conn, "models.list", json!({})).await?;
+            let all = res["models"].as_array().into_iter().flatten();
+            for m in all.filter(|m| m["available"].as_bool().unwrap_or(true)) {
+                println!(
+                    "{:<48} {}",
+                    m["id"].as_str().unwrap_or(""),
+                    m["display_name"].as_str().unwrap_or("")
+                );
+            }
+        }
         Some(Cmd::Providers { action }) => {
             let method = if matches!(action, Some(ProvidersCmd::Refresh)) {
                 "providers.refresh"
@@ -671,8 +705,18 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
         }
         Some(Cmd::Stop { agent }) => {
             let mut conn = client::connect_or_start(home).await?;
+            // La rama se lee antes: al detenerse el agente se retira (worktree y memoria fuera).
+            let branch = client::call(&mut conn, "agent.inspect", json!({ "agent": agent }))
+                .await
+                .ok()
+                .and_then(|r| r["worktree"]["branch"].as_str().map(str::to_string));
             let _ = client::call(&mut conn, "agent.stop", json!({ "agent": agent })).await?;
             println!("agente {agent} detenido");
+            if let Some(b) = branch {
+                println!(
+                    "  su trabajo queda en la rama {b} (git merge {b}); resumen en .symphony/SYMPHONY.md"
+                );
+            }
         }
         Some(Cmd::Kill { agent }) => {
             let mut conn = client::connect_or_start(home).await?;
@@ -879,6 +923,27 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
                 res["reviewer_agent_id"].as_str().unwrap_or("?")
             );
         }
+        Some(Cmd::Orchester {
+            message,
+            effort,
+            profile,
+            yes,
+            max_parallel,
+        }) => {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            orchester::run(
+                home,
+                cwd,
+                orchester::Options {
+                    message,
+                    effort,
+                    profile,
+                    yes,
+                    max_parallel,
+                },
+            )
+            .await?;
+        }
         Some(Cmd::Fact { action }) => {
             let cwd_str = std::env::current_dir()
                 .unwrap_or_else(|_| PathBuf::from("."))
@@ -1029,7 +1094,7 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
 }
 
 fn print_spawn(res: &Value) {
-    println!("agente #{} creado", res["number"]);
+    println!("agente {} creado", res["name"].as_str().unwrap_or(""));
     println!("  tarea:    {}", res["task_code"].as_str().unwrap_or(""));
     println!("  worktree: {}", res["worktree"].as_str().unwrap_or(""));
     println!("  rama:     {}", res["branch"].as_str().unwrap_or(""));
@@ -1051,19 +1116,13 @@ fn print_agents(res: &Value) {
         println!("No hay agentes activos.");
         return;
     }
-    println!("{:<4} {:<15} {:<20} TAREA", "#", "ESTADO", "MODELO");
+    println!("{:<16} {:<15} {:<20} TAREA", "AGENTE", "ESTADO", "MODELO");
     for a in rows {
-        let num = a["number"].as_i64().unwrap_or(0);
+        let name = a["name"].as_str().unwrap_or("—");
         let state = a["state"].as_str().unwrap_or("—");
         let model = a["model_id"].as_str().unwrap_or("—");
         let task = a["task_title"].as_str().unwrap_or("—");
-        println!(
-            "{:<4} {:<15} {:<20} {}",
-            format!("#{num}"),
-            state,
-            model,
-            task
-        );
+        println!("{:<16} {:<15} {:<20} {}", name, state, model, task);
     }
 }
 
@@ -1074,8 +1133,8 @@ fn print_inspect(res: &Value) {
     let r = &res["current_run"];
     let c = &res["latest_checkpoint"];
     println!(
-        "AGENTE #{}: {}",
-        a["number"],
+        "AGENTE {}: {}",
+        a["name"].as_str().unwrap_or(""),
         a["id"].as_str().unwrap_or("")
     );
     let reason = a["state_reason"]
@@ -1413,7 +1472,12 @@ fn print_usage(v: &Value) {
             },
             u["runs"],
             u["tokens_in"],
-            u["tokens_out"]
+            // Los CLIs informan solo el contexto de entrada: un 0 de salida sería falso (SYM-09).
+            if u["source"] == "REPORTED" && u["tokens_out"].as_i64() == Some(0) {
+                "—".to_string()
+            } else {
+                u["tokens_out"].to_string()
+            }
         );
     }
     println!(

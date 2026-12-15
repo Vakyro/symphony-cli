@@ -278,6 +278,134 @@ fn weights_parse_from_the_profile_json() {
     assert!(Weights::from_json("[1,2]").is_none());
 }
 
+// Pesos de `migrations/009_p19_profiles.sql` (P19.S2). Se repiten aquí a propósito: el test
+// pinza el comportamiento del profile si alguien cambia la migración sin querer.
+const W_BEST_CODING: &str = r#"{"fit":1.0,"context":0.3,"health":0.5,"quota":0.4,"scarcity":0.4,"failures":0.5,"load":0.2,"speed":0.1}"#;
+const W_BEST_REASONING: &str = r#"{"fit":1.2,"context":0.4,"health":0.4,"quota":0.2,"scarcity":0.2,"failures":0.4,"load":0.1,"speed":0.0}"#;
+const W_FASTEST: &str = r#"{"fit":0.4,"context":0.1,"health":0.5,"quota":0.3,"scarcity":0.2,"failures":0.4,"load":0.3,"speed":1.0}"#;
+const W_CHEAP: &str = r#"{"fit":0.5,"context":0.2,"health":0.5,"quota":1.0,"scarcity":1.0,"failures":0.5,"load":0.3,"speed":0.2}"#;
+
+fn req_with_profile(profile: &'static str, weights: &str) -> Request<'static> {
+    Request {
+        now: NOW,
+        // El profile solo aparece en la explicación; los pesos son los que mandan.
+        profile,
+        weights: Weights::from_json(weights).unwrap(),
+        needed_context: None,
+        need_tools: true,
+        allow_reserve: false,
+        excluded: &[],
+    }
+}
+
+#[test]
+fn p19_profiles_pick_the_expected_model() {
+    let mut smart = cand("a/smart", "a", "Smart");
+    smart.base_score = 0.95;
+    smart.speed = Some(SpeedClass::Slow);
+    let mut quick = cand("b/quick", "b", "Quick");
+    quick.base_score = 0.5;
+    quick.speed = Some(SpeedClass::Fast);
+
+    // @best-coding y @best-reasoning ganan por ajuste (fit) aunque el otro sea más rápido.
+    for (profile, weights) in [
+        ("@best-coding", W_BEST_CODING),
+        ("@best-reasoning", W_BEST_REASONING),
+    ] {
+        let d = route(
+            &[smart.clone(), quick.clone()],
+            &req_with_profile(profile, weights),
+        );
+        assert_eq!(d.selected.as_deref(), Some("a/smart"), "{profile}");
+    }
+    // @fastest gana el modelo rápido aunque ajuste menos.
+    let d = route(
+        &[smart.clone(), quick.clone()],
+        &req_with_profile("@fastest", W_FASTEST),
+    );
+    assert_eq!(d.selected.as_deref(), Some("b/quick"));
+
+    // @cheap gana el que tiene más margen de cuota conocida, aunque el otro ajuste más.
+    let mut scarce = cand("c/scarce", "c", "Scarce");
+    scarce.health = known(0.25);
+    scarce.base_score = 0.9;
+    let mut rich = cand("d/rich", "d", "Rich");
+    rich.health = known(0.9);
+    let d = route(&[scarce, rich], &req_with_profile("@cheap", W_CHEAP));
+    assert_eq!(d.selected.as_deref(), Some("d/rich"));
+}
+
+#[test]
+fn p19_profiles_exclude_models_without_credits() {
+    let healthy = cand("a/ok", "a", "OK");
+    let mut exhausted = cand("b/tired", "b", "Exhausted");
+    exhausted.health = limited(FailureType::DailyQuota);
+    let mut auth = cand("c/expired", "c", "Auth");
+    auth.health = limited(FailureType::Auth);
+
+    for (profile, weights) in [
+        ("@best-coding", W_BEST_CODING),
+        ("@best-reasoning", W_BEST_REASONING),
+        ("@fastest", W_FASTEST),
+        ("@cheap", W_CHEAP),
+    ] {
+        let d = route(
+            &[healthy.clone(), exhausted.clone(), auth.clone()],
+            &req_with_profile(profile, weights),
+        );
+        assert_eq!(d.selected.as_deref(), Some("a/ok"), "{profile}");
+        assert_eq!(
+            rejected(&d, "b/tired"),
+            Some(RejectReason::Exhausted),
+            "{profile}"
+        );
+        assert_eq!(
+            rejected(&d, "c/expired"),
+            Some(RejectReason::Auth),
+            "{profile}"
+        );
+    }
+}
+
+#[test]
+fn automatic_profile_classifies_the_task() {
+    assert_eq!(automatic_profile(None), "@code");
+    assert_eq!(automatic_profile(Some("")), "@code");
+    // Razonamiento e investigación (es/en).
+    assert_eq!(
+        automatic_profile(Some("Investiga la causa raíz del bug")),
+        "@reasoning"
+    );
+    assert_eq!(
+        automatic_profile(Some("analiza la arquitectura actual")),
+        "@reasoning"
+    );
+    assert_eq!(
+        automatic_profile(Some("deep reasoning about the scheduler")),
+        "@reasoning"
+    );
+    // Ajustes rápidos.
+    assert_eq!(
+        automatic_profile(Some("corrección rápida de un typo")),
+        "@fast"
+    );
+    assert_eq!(automatic_profile(Some("quick trivial fix")), "@fast");
+    // Documentación.
+    assert_eq!(
+        automatic_profile(Some("documenta el módulo en el README")),
+        "@docs"
+    );
+    assert_eq!(
+        automatic_profile(Some("traduce la guía al inglés")),
+        "@docs"
+    );
+    // Por defecto, código.
+    assert_eq!(
+        automatic_profile(Some("agrega validación de email con tests")),
+        "@code"
+    );
+}
+
 fn arb_health() -> impl Strategy<Value = Health> {
     (
         proptest::sample::select(ProviderState::ALL.to_vec()),

@@ -92,6 +92,7 @@ Provider CLIs also report through their hooks: the hook runs `symphony hook emit
 | `git` | Git CLI wrapper: worktrees, status, diff. |
 | `process` | Process supervisor: spawn, stream, kill-tree (ADR-0002). |
 | `adapters/common` | `ProviderAdapter` trait + shared parsing. One crate per provider: `claude`, `codex`, `kimi`, `antigravity`, `copilot`, `opencode` (ADR-0012). |
+| `decision` | Decisiones Choice/Score/Noul validadas, cascada pura y HTTP opcional de loopback (ADR-0024). |
 | `router` | Deterministic model router: availability filter → weighted score per profile → explanation. No I/O, no LLM. |
 | `scheduler` | Pure P08 logic: operation classifier (classes 0–4), queue with heavy slots and `explain`, task DAG, phase plans, validation tiers. |
 | `context` | Context engine: handoff assembler (modes RAW/SAFE/BALANCED/AGGRESSIVE), `ctx://` URIs, chunking, deterministic compressors, tree-sitter AST levels L0–L5. |
@@ -170,4 +171,4 @@ If a test leaves an orphaned `symphonyd.exe`, the next build fails with "Acceso 
 
 - Spec: [`docs/spec/idea.md`](docs/spec/idea.md) (vision), [`docs/spec/symphony_database.md`](docs/spec/symphony_database.md) (schema), [`docs/spec/Symphony_CLI_User_Flow_and_Views.html`](docs/spec/Symphony_CLI_User_Flow_and_Views.html) (views, journeys A–F), [`docs/spec/Symphony_CLI_Ideal_Technology_Stack.md`](docs/spec/Symphony_CLI_Ideal_Technology_Stack.md) (stack, §58 deps)
 - Usage: [`QUICKSTART.md`](QUICKSTART.md) (install, providers and their permission limits)
-- ADRs: [`docs/adr/`](docs/adr/) — 0001–0014
+- ADRs: [`docs/adr/`](docs/adr/) — 0001–0025; [ADR-0024: modelo de decisión](docs/adr/0024-modelo-de-decision.md) (P19.S1); [ADR-0025: autoarranque del servidor de decisión](docs/adr/0025-autoarranque-del-servidor-de-decision.md) (puente de Laya, `examples/laya-bridge/`).

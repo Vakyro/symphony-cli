@@ -26,3 +26,4 @@ graphify-smart-out/
 apps/gui/dist/
 apps/gui/src-tauri/target/
 apps/gui/src-tauri/gen/
+__pycache__/

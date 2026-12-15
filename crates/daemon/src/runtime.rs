@@ -50,6 +50,9 @@ pub struct CreateAgent {
     pub depends_on: Vec<String>,
     /// Es la tarea de un review agent (`kind = REVIEW`): no planifica por fases.
     pub review: bool,
+    /// Solo planifica (`/orchester`, P19.S5): escribe el plan y termina su turno sin ejecutar
+    /// ninguna fase; el plan se muestra al usuario y se lanza solo si lo aprueba.
+    pub plan_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +174,9 @@ pub struct Inner {
     pub(crate) chat_switch_tokens: AtomicU64,
     /// Profile con el que se evalúa un failover cuando el agente no tiene uno (`routing.default_profile`).
     pub(crate) default_profile: Mutex<String>,
+    /// Backend de decisión (ADR-0024): `None` = router determinista solo. Lo fija `serve` desde
+    /// `[decision]` (config heredable por proyecto).
+    pub(crate) decide: Mutex<Option<Arc<dyn symphony_decision::DecisionModel + Send + Sync>>>,
     /// File watchers, uno por proyecto (P09.S5).
     pub(crate) watchers: crate::watcher::Watchers,
     pub(crate) graphs: crate::project_graph::Graphs,
@@ -255,6 +261,7 @@ impl Runtime {
                 activity: Mutex::default(),
                 chat_switch_tokens: AtomicU64::new(0),
                 default_profile: Mutex::new("@code".into()),
+                decide: Mutex::new(None),
                 watchers: crate::watcher::Watchers::default(),
                 graphs: crate::project_graph::Graphs::default(),
                 batches: Mutex::default(),
@@ -368,6 +375,23 @@ impl Runtime {
         if let Ok(mut p) = self.default_profile.lock() {
             *p = profile.to_string();
         }
+    }
+
+    /// Fija el backend de decisión (lo construye `serve` desde `[decision]`).
+    pub fn set_decision_model(
+        &self,
+        model: Option<Arc<dyn symphony_decision::DecisionModel + Send + Sync>>,
+    ) {
+        if let Ok(mut d) = self.decide.lock() {
+            *d = model;
+        }
+    }
+
+    /// El backend de decisión configurado, si lo hay.
+    pub(crate) fn decision_model(
+        &self,
+    ) -> Option<Arc<dyn symphony_decision::DecisionModel + Send + Sync>> {
+        self.decide.lock().ok().and_then(|d| d.clone())
     }
 
     pub(crate) fn default_profile(&self) -> String {
@@ -520,6 +544,8 @@ impl Runtime {
                 }
                 let choose = crate::routing::Choose {
                     profile: profile.clone(),
+                    task: Some(task_text.clone()),
+                    decide: self.decision_model(),
                     ..Default::default()
                 };
                 let decision = self.read(|c| self.evaluate(c, &choose))?;
@@ -711,7 +737,6 @@ impl Runtime {
         let agent_id = AgentId::new();
         let task_id = TaskId::new();
         let worktree_id = WorktreeId::new();
-        let short_session = session_id.to_string().to_lowercase();
         let (branch, dir, wt_base) = if req.chat {
             let main = project
                 .as_ref()
@@ -724,20 +749,20 @@ impl Runtime {
                 main,
             )
         } else {
-            (
-                symphony_git::agent_branch(
-                    &short_session[short_session.len().saturating_sub(8)..],
-                    u32::try_from(number).unwrap_or(u32::MAX),
-                ),
-                format!("agent-{number:03}"),
-                base.clone(),
-            )
+            // Nombre en vez de número (allegro, adagio…): rama `symphony/<nombre>` y worktree
+            // de ruta corta; con `<ULID>/agent-NNN` pnpm pasaba MAX_PATH en Windows (SYM-03).
+            let name = symphony_core::agent_name(number);
+            (format!("symphony/{name}"), name, base.clone())
         };
-        let wt_path = self
-            .home
-            .join("worktrees")
-            .join(project_id.to_string())
-            .join(dir);
+        // Los 6 últimos caracteres del ULID (la parte aleatoria) separan proyectos que comparten
+        // home; el chat conserva su carpeta de siempre.
+        let project_dir = project_id.to_string();
+        let project_dir = if req.chat {
+            project_dir
+        } else {
+            project_dir[project_dir.len().saturating_sub(6)..].to_lowercase()
+        };
+        let wt_path = self.home.join("worktrees").join(project_dir).join(dir);
 
         // 4. Worktree. Si falla, no se creó nada en la base (y `prepare_worktree` ya revirtió
         // solo lo que llegó a crear este intento, sin tocar recursos preexistentes).
@@ -920,6 +945,16 @@ impl Runtime {
         // 6. Lanzar el executor con el modelo exacto.
         if let (Some(run_id), Some((model, adapter))) = (run_id, executor) {
             created.run = Some((run_id, model.model_id.clone()));
+            let prompt = if req.plan_only {
+                crate::plan::mark_plan_only(&wt_path, task_id);
+                crate::plan::plan_only_prompt(
+                    &objective,
+                    task_id,
+                    self.plan_config().min_tasks_per_phase,
+                )
+            } else {
+                self.planned_prompt(task_id, req.chat || req.review, &objective)
+            };
             let launch = Launch {
                 adapter,
                 project_id,
@@ -930,7 +965,7 @@ impl Runtime {
                 model_id: model.model_id.clone(),
                 worktree: wt_path,
                 cli_model: model.cli_model_id,
-                prompt: self.planned_prompt(task_id, req.chat || req.review, &objective),
+                prompt,
                 resume_session: None,
             };
             if let Err(reason) = self.launch(launch).await {

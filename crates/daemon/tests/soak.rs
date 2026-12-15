@@ -159,6 +159,7 @@ impl Soak {
                     chat: false,
                     depends_on: Vec::new(),
                     review: false,
+                    plan_only: false,
                 })
                 .await
                 .unwrap();

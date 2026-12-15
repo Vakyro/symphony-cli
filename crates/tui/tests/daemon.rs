@@ -109,12 +109,8 @@ async fn tui_drives_a_real_daemon_over_ipc_only() {
         d.key(KeyCode::Enter).await;
     }
     assert_eq!(d.app.screen, Screen::Chat);
-    d.key(KeyCode::Esc).await;
-    assert_eq!(d.app.screen, Screen::Home);
-
-    // 05 por la barra de comandos → 06 vista del agente.
-    d.key(KeyCode::Char(':')).await;
-    d.typed("spawn claude/sonnet agrega una seccion de uso al README")
+    // 05 con `/spawn` desde el chat → 06 vista del agente.
+    d.typed("/spawn claude/sonnet agrega una seccion de uso al README")
         .await;
     d.key(KeyCode::Enter).await;
     d.until("agente creado", |a| {
@@ -152,15 +148,16 @@ async fn tui_drives_a_real_daemon_over_ipc_only() {
     .await;
     assert!(draw(&d.app).contains("agrega una seccion de uso al README"));
 
-    // 04 Home con el agente listado.
+    // De vuelta al chat: el agente aparece en la barra lateral por su nombre, sin número.
     d.key(KeyCode::Esc).await;
-    d.until("home con agentes", |a| !a.agents.is_empty()).await;
+    d.until("chat con agentes", |a| {
+        a.screen == Screen::Chat && !a.agents.is_empty()
+    })
+    .await;
     let screen = draw(&d.app);
-    assert!(screen.contains("#1"), "{screen}");
-    assert!(
-        screen.contains("agrega una seccion de uso al README"),
-        "{screen}"
-    );
+    assert!(screen.contains("allegro"), "{screen}");
+    assert!(!screen.contains("#1"), "{screen}");
+    assert!(screen.contains("agrega una seccion"), "{screen}");
 
     // Suscripción a un tópico desconocido: error explícito.
     let mut raw = connect().await;
