@@ -67,8 +67,8 @@ tokio-util = { version = "0.7.19", features = ["rt"] }
 miette = "7.6"
 clap = { version = "4.6", features = ["derive"] }
 trycmd = "1.2"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
-rusqlite_migration = "2.6"
+rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite_migration = "2.9"
 blake3 = "1.8"
 zstd = "0.14"
 criterion = { version = "0.8.2", default-features = false }

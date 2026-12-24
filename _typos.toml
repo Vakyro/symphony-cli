@@ -25,6 +25,13 @@ symphonyd = "symphonyd"
 # Palabras en español que typos toma por errores de inglés (sacadas de la primera
 # corrida de CI, 2026-10-27). Mismo valor = no se corrige.
 [default.extend-words]
+# Raíces y palabras en español agregadas en la release v0.9.0 (2026-12-14).
+arquitect = "arquitect"
+extracto = "extracto"
+formate = "formate"
+integrarla = "integrarla"
+invalidas = "invalidas"
+procede = "procede"
 abstracto = "abstracto"
 accesible = "accesible"
 aceptable = "aceptable"

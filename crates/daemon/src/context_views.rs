@@ -52,11 +52,7 @@ pub fn stats(conn: &Connection) -> rusqlite::Result<Value> {
     let rows = |sql: &str| -> rusqlite::Result<Vec<Value>> {
         let mut stmt = conn.prepare(sql)?;
         let cols = stmt.column_count();
-        let names: Vec<String> = stmt
-            .column_names()
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
+        let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let out = stmt
             .query_map([], |r| {
                 let mut o = serde_json::Map::new();
