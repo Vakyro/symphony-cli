@@ -4,6 +4,7 @@ mod hook;
 mod mcp;
 mod ollama_chat;
 mod orchester;
+mod quotas;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -45,6 +46,9 @@ enum Cmd {
         /// Cuántos días hacia atrás (por defecto 7).
         #[arg(long, default_value_t = 7)]
         days: i64,
+        /// Consulta las cuotas reales en vivo por proveedor (caché de 60 s).
+        #[arg(long)]
+        live: bool,
     },
     /// Prepara la carpeta actual como proyecto de Symphony (crea `.symphony/project.toml`).
     Init {
@@ -639,11 +643,16 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
                 "providers.list"
             };
             let mut conn = client::connect_or_start(home).await?;
-            print_providers(&client::call(&mut conn, method, json!({})).await?);
+            print_providers(&client::call(&mut conn, method, json!({ "live": true })).await?);
         }
-        Some(Cmd::Usage { days }) => {
+        Some(Cmd::Usage { days, live }) => {
             let mut conn = client::connect_or_start(home).await?;
-            print_usage(&client::call(&mut conn, "usage.get", json!({ "days": days })).await?);
+            if live {
+                let res = client::call(&mut conn, "usage.live", json!({})).await?;
+                print!("{}", quotas::format_live_usage(&res));
+            } else {
+                print_usage(&client::call(&mut conn, "usage.get", json!({ "days": days })).await?);
+            }
         }
         Some(Cmd::Status) => {
             let mut conn = client::connect_or_start(home).await?;
@@ -1253,18 +1262,28 @@ fn print_providers(v: &Value) {
         println!("No hay proveedores registrados.");
         return;
     }
+    let cells: Vec<String> = rows
+        .iter()
+        .map(|p| quotas::provider_quota_cell(p, &quota_label(&p["health"])))
+        .collect();
+    let quota_width = cells
+        .iter()
+        .map(|c| c.chars().count())
+        .max()
+        .unwrap_or(14)
+        .max(14);
     println!(
-        "{:<10} {:<10} {:<13} {:<14} {:<10} {:>7}  RUTA",
+        "{:<10} {:<10} {:<13} {:<quota_width$} {:<10} {:>7}  RUTA",
         "PROVEEDOR", "ESTADO", "SALUD", "CUOTA", "VERSIÓN", "MODELOS"
     );
-    for p in rows {
+    for (p, quota_col) in rows.iter().zip(cells.iter()) {
         let text = |k: &str| p[k].as_str().unwrap_or("—").to_string();
         println!(
-            "{:<10} {:<10} {:<13} {:<14} {:<10} {:>7}  {}",
+            "{:<10} {:<10} {:<13} {:<quota_width$} {:<10} {:>7}  {}",
             text("display_name"),
             text("setup_state"),
             p["health"]["state"].as_str().unwrap_or("UNKNOWN"),
-            quota_label(&p["health"]),
+            quota_col,
             text("cli_version"),
             p["models"],
             text("cli_path")

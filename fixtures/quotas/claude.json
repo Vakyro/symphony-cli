@@ -1,0 +1,21 @@
+{
+  "five_hour": {
+    "utilization": 11.0,
+    "resets_at": "2026-12-10T06:29:59.659049+00:00"
+  },
+  "seven_day": {
+    "utilization": 22.0,
+    "resets_at": "2026-12-11T13:59:59.659076+00:00"
+  },
+  "seven_day_opus": null,
+  "seven_day_sonnet": null,
+  "tangelo": {
+    "utilization": 50.0
+  },
+  "amber_ladder": {
+    "enabled": true
+  },
+  "extra_usage": {
+    "is_enabled": false
+  }
+}
