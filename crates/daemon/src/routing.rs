@@ -1100,7 +1100,10 @@ mod tests {
                 .find(|e| e.model_id == id)
                 .unwrap()
         };
-        assert_eq!(eval("openai/gpt-6-astra").reject, Some(RejectReason::Exhausted));
+        assert_eq!(
+            eval("openai/gpt-6-astra").reject,
+            Some(RejectReason::Exhausted)
+        );
         assert_eq!(
             eval("google/gemini-4-argon-high").reject,
             Some(RejectReason::Exhausted)

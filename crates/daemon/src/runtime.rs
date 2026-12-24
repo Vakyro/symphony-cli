@@ -1245,9 +1245,9 @@ mod tests {
         let writer = Writer::start(&home.join("symphony.db")).unwrap();
         let bus = EventBus::new(writer.handle(), 16, ObjectStore::new(home.join("objects")));
         let mut fake_claude = FakeAdapter::new(PathBuf::from("fake"), dir.path());
-        fake_claude.provider = "anthropic".into();
+        fake_claude.provider = "anthropic";
         let mut fake_codex = FakeAdapter::new(PathBuf::from("fake"), dir.path());
-        fake_codex.provider = "openai".into();
+        fake_codex.provider = "openai";
         let rt = Runtime::new_with_watchdog(
             &home,
             writer.handle(),

@@ -124,7 +124,16 @@ fn usage_live_lists_providers_without_network() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("PROVEEDOR") && stdout.contains("RESET (LOCAL)"), "{stdout}");
-    assert!(stdout.contains("Claude") && stdout.contains("desconocida"), "{stdout}");
-    assert!(stdout.contains("Ollama") && stdout.contains("sin cuota"), "{stdout}");
+    assert!(
+        stdout.contains("PROVEEDOR") && stdout.contains("RESET (LOCAL)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Claude") && stdout.contains("desconocida"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Ollama") && stdout.contains("sin cuota"),
+        "{stdout}"
+    );
 }

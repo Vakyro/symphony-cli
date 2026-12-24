@@ -129,7 +129,11 @@ pub fn format_live_usage(v: &Value) -> String {
             .filter(|s| !s.trim().is_empty());
 
         if id == "ollama" {
-            let _ = writeln!(out, "{name:<12} {src:<11} {:<28} {:<16} —", "—", "sin cuota");
+            let _ = writeln!(
+                out,
+                "{name:<12} {src:<11} {:<28} {:<16} —",
+                "—", "sin cuota"
+            );
             continue;
         }
 
@@ -247,7 +251,10 @@ mod tests {
             "id": "ollama",
             "quota": { "provider": "ollama", "source": "unknown", "exhausted": false, "windows": [] }
         });
-        assert_eq!(provider_quota_cell(&ollama, "desconocida"), "sin cuota (local)");
+        assert_eq!(
+            provider_quota_cell(&ollama, "desconocida"),
+            "sin cuota (local)"
+        );
 
         let unknown = json!({
             "id": "anthropic",
@@ -307,11 +314,35 @@ mod tests {
             ]
         });
         let table = format_live_usage(&payload);
-        assert!(table.contains("PROVEEDOR") && table.contains("RESET (LOCAL)"), "{table}");
-        assert!(table.contains("Claude") && table.contains("89 %") && table.contains("2026-12-09 22:29"), "{table}");
-        assert!(table.contains("Codex") && table.contains("agotada") && table.contains("workspace sin créditos"), "{table}");
-        assert!(table.contains("Antigravity") && table.contains("Gemini · 7d") && table.contains("Claude/GPT · 5h"), "{table}");
-        assert!(table.contains("Junie") && table.contains("desconocida"), "{table}");
-        assert!(table.contains("Ollama") && table.contains("sin cuota"), "{table}");
+        assert!(
+            table.contains("PROVEEDOR") && table.contains("RESET (LOCAL)"),
+            "{table}"
+        );
+        assert!(
+            table.contains("Claude")
+                && table.contains("89 %")
+                && table.contains("2026-12-09 22:29"),
+            "{table}"
+        );
+        assert!(
+            table.contains("Codex")
+                && table.contains("agotada")
+                && table.contains("workspace sin créditos"),
+            "{table}"
+        );
+        assert!(
+            table.contains("Antigravity")
+                && table.contains("Gemini · 7d")
+                && table.contains("Claude/GPT · 5h"),
+            "{table}"
+        );
+        assert!(
+            table.contains("Junie") && table.contains("desconocida"),
+            "{table}"
+        );
+        assert!(
+            table.contains("Ollama") && table.contains("sin cuota"),
+            "{table}"
+        );
     }
 }
