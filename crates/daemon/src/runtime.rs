@@ -524,6 +524,16 @@ impl Runtime {
 
     /// FLOW §6: task + agente + worktree + checkpoint inicial → run con el modelo exacto.
     pub async fn create_agent(&self, req: CreateAgent) -> Result<Created, CreateError> {
+        self.create_agent_with_attachments(req, Vec::new()).await
+    }
+
+    /// Como [`Self::create_agent`], con adjuntos ya validados y guardados en el object store
+    /// (P22.A3, ADR-0026 §1).
+    pub async fn create_agent_with_attachments(
+        &self,
+        req: CreateAgent,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<Created, CreateError> {
         let title = req.title.trim().to_string();
         if title.is_empty() {
             return Err(CreateError::EmptyTask);
@@ -967,11 +977,18 @@ impl Runtime {
                 cli_model: model.cli_model_id,
                 prompt,
                 resume_session: None,
+                attachments,
             };
             if let Err(reason) = self.launch(launch).await {
                 created.state = AgentState::Failed;
                 created.state_reason = Some(reason);
             }
+        } else if !attachments.is_empty() {
+            // Sin executor todavía (`DecideLater` o `WAITING_DEPENDENCY`): guardamos los adjuntos
+            // y su referencia al blob para que no se pierdan ni los borre el GC.
+            crate::attachments::persist(&self.writer, agent_id, None, now, &attachments)
+                .await
+                .map_err(CreateError::Store)?;
         }
         Ok(created)
     }

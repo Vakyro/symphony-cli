@@ -367,3 +367,27 @@ fn parses_agy_models_and_skips_orchestrators() {
         ["google/gemini-4-neon-high", "anthropic/claude-opus-5-5-low"]
     );
 }
+
+#[test]
+fn attachments_use_default_framing_for_image_and_document() {
+    use symphony_core::Attachment;
+
+    let a = adapter();
+    let mut req = request("gemini-x");
+    req.attachments = vec![
+        Attachment::from_path("/tmp/foto.png"),
+        Attachment::from_path("/tmp/guia.pdf"),
+    ];
+    let spec = a.spawn_spec(&req).unwrap();
+    let args: Vec<String> = spec
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!args.iter().any(|x| x.contains("foto.png")));
+    assert!(!args.iter().any(|x| x.contains("guia.pdf")));
+
+    let framed = a.frame_attachments("analiza", &req.attachments);
+    assert!(framed.contains("foto.png (image/png)"), "{framed}");
+    assert!(framed.contains("guia.pdf (application/pdf)"), "{framed}");
+}

@@ -464,3 +464,96 @@ fn out_of_credits_is_a_quota_that_asks_for_failover() {
         "{events:?}"
     );
 }
+
+#[test]
+fn attachments_pass_images_via_flag_and_frame_only_documents() {
+    use symphony_core::Attachment;
+
+    let a = adapter();
+    let img1 = Attachment::from_path("/tmp/captura.png");
+    let img2 = Attachment::from_path("/tmp/otra.webp");
+    let doc = Attachment::from_path("/tmp/spec.pdf");
+    let other = Attachment::from_path("/tmp/datos.bin");
+    let req = SpawnRequest {
+        worktree: std::env::temp_dir(),
+        model: "gpt-6-luna".into(),
+        prompt: "revisa".into(),
+        session_id: None,
+        attachments: vec![img1.clone(), doc.clone(), img2.clone(), other.clone()],
+        hook: None,
+        env: Vec::new(),
+    };
+
+    let args_of = |spec: symphony_adapter_common::ProcessSpec| -> Vec<String> {
+        spec.args
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect()
+    };
+
+    // `spawn_spec` pasa `-i` solo para imágenes y antes de `--json` (para no tragarse `-`).
+    let spawn_args = args_of(a.spawn_spec(&req).unwrap());
+    assert!(
+        spawn_args
+            .windows(2)
+            .any(|w| w == ["-i", "/tmp/captura.png"]),
+        "{spawn_args:?}"
+    );
+    assert!(
+        spawn_args.windows(2).any(|w| w == ["-i", "/tmp/otra.webp"]),
+        "{spawn_args:?}"
+    );
+    let json_pos = spawn_args.iter().position(|x| x == "--json").unwrap();
+    let last_img_pos = spawn_args.iter().rposition(|x| x == "-i").unwrap();
+    assert!(last_img_pos < json_pos, "{spawn_args:?}");
+    assert!(
+        !spawn_args
+            .iter()
+            .any(|x| x.contains("spec.pdf") || x.contains("datos.bin")),
+        "{spawn_args:?}"
+    );
+    assert_eq!(spawn_args.last().map(String::as_str), Some("-"));
+
+    // `resume_spec` también pasa `-i` antes de `--json` para no tragarse `thread-1`.
+    let resume_args = args_of(
+        a.resume_spec(&ResumeRequest {
+            spawn: req.clone(),
+            cli_session_id: "thread-1".into(),
+        })
+        .unwrap(),
+    );
+    assert!(
+        resume_args
+            .windows(2)
+            .any(|w| w == ["-i", "/tmp/captura.png"]),
+        "{resume_args:?}"
+    );
+    assert!(
+        resume_args
+            .windows(2)
+            .any(|w| w == ["-i", "/tmp/otra.webp"]),
+        "{resume_args:?}"
+    );
+    let rjson_pos = resume_args.iter().position(|x| x == "--json").unwrap();
+    let rlast_img_pos = resume_args.iter().rposition(|x| x == "-i").unwrap();
+    assert!(rlast_img_pos < rjson_pos, "{resume_args:?}");
+    assert!(!resume_args.iter().any(|x| x.contains("spec.pdf")));
+    assert_eq!(
+        &resume_args[resume_args.len() - 2..],
+        ["thread-1", "-"],
+        "{resume_args:?}"
+    );
+
+    // `frame_attachments` omite las imágenes ya pasadas con `-i` y cita el resto.
+    let framed = a.frame_attachments("revisa", &req.attachments);
+    assert!(framed.contains("spec.pdf (application/pdf)"), "{framed}");
+    assert!(
+        framed.contains("datos.bin (application/octet-stream)"),
+        "{framed}"
+    );
+    assert!(!framed.contains("captura.png"), "{framed}");
+    assert!(!framed.contains("otra.webp"), "{framed}");
+
+    // Solo imágenes → prompt sin cambios.
+    assert_eq!(a.frame_attachments("solo foto", &[img1, img2]), "solo foto");
+}

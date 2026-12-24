@@ -552,3 +552,56 @@ fn the_symphony_harness_turns_off_claudes_own_tools() {
         "{off:?}"
     );
 }
+
+#[test]
+fn attachments_use_at_mentions_in_frame_attachments_without_extra_cli_flags() {
+    use symphony_core::Attachment;
+
+    let a = adapter();
+    let img = Attachment::from_path("/tmp/captura.png");
+    let doc = Attachment::from_path("/tmp/mi informe.pdf");
+    let req = SpawnRequest {
+        worktree: std::env::temp_dir(),
+        model: "sonnet".into(),
+        prompt: "revisa".into(),
+        session_id: None,
+        attachments: vec![img, doc],
+        hook: None,
+        env: Vec::new(),
+    };
+
+    let spec = a.spawn_spec(&req).unwrap();
+    let args: Vec<String> = spec
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!args.iter().any(|x| x.contains("captura.png")));
+    assert!(!args.iter().any(|x| x.contains("informe.pdf")));
+
+    let framed = a.frame_attachments("revisa", &req.attachments);
+    assert!(framed.contains("@/tmp/captura.png (image/png)"), "{framed}");
+    assert!(
+        framed.contains("@\"/tmp/mi informe.pdf\" (application/pdf)"),
+        "{framed}"
+    );
+    assert_eq!(a.frame_attachments("sin nada", &[]), "sin nada");
+
+    // `resume_spec` tampoco agrega flags de archivo y `encode_user_message` envía las menciones `@`.
+    let resume_args: Vec<String> = a
+        .resume_spec(&ResumeRequest {
+            spawn: req,
+            cli_session_id: "prev-session".into(),
+        })
+        .unwrap()
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!resume_args.iter().any(|x| x.contains("captura.png")));
+    assert!(!resume_args.iter().any(|x| x.contains("informe.pdf")));
+
+    let wire = a.encode_user_message(&framed).expect("stream-json activo");
+    let v: Value = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(v["message"]["content"].as_str(), Some(framed.as_str()));
+}

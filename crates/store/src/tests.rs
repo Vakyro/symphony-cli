@@ -53,6 +53,9 @@ const PHASE3_TABLES: [&str; 7] = [
 /// por run).
 const PHASE6_TABLES: [&str; 2] = ["model_suggestions", "learning_samples"];
 
+/// Tabla que añade la migración 010 (adjuntos de los mensajes, P22.A3).
+const P22_TABLES: [&str; 1] = ["message_attachments"];
+
 const PHASE2_TABLES: [&str; 9] = [
     "milestones",
     "task_dependencies",
@@ -135,6 +138,7 @@ fn file_db_has_the_schema_and_pragmas() {
         .chain(PHASE3_TABLES.iter())
         .chain(PHASE2_TABLES.iter())
         .chain(PHASE6_TABLES.iter())
+        .chain(P22_TABLES.iter())
         .map(|s| s.to_string())
         .collect();
     tables.sort();
@@ -152,7 +156,7 @@ fn file_db_has_the_schema_and_pragmas() {
         })
         .unwrap()
     };
-    assert_eq!(pragma("user_version"), "9");
+    assert_eq!(pragma("user_version"), "10");
     assert_eq!(pragma("journal_mode"), "wal");
     assert_eq!(pragma("foreign_keys"), "1");
     assert_eq!(pragma("synchronous"), "1"); // NORMAL
@@ -170,7 +174,7 @@ fn file_db_has_the_schema_and_pragmas() {
     assert_eq!(
         conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        9
+        10
     );
 }
 
@@ -980,4 +984,56 @@ fn forget_agent_drops_its_memory_but_keeps_runs_and_other_agents() {
         count("SELECT COUNT(*) FROM agents WHERE archived_at IS NULL"),
         1
     );
+}
+
+#[test]
+fn message_attachments_keep_a_blob_reference_and_read_back_in_order() {
+    use crate::attachments::{MessageAttachment, for_agent, insert};
+    use symphony_core::{AgentId, Attachment};
+    let conn = seeded();
+    let a = AgentId::new();
+    insert_agent(&conn, &a.to_string(), "t1", 1, "READY").unwrap();
+    conn.execute_batch(
+        "INSERT INTO blobs (hash, size_bytes, stored_bytes, created_at) VALUES ('h1', 3, 3, 0);",
+    )
+    .unwrap();
+    let mut img = Attachment::from_path("/x/foto.png");
+    img.blake3 = Some("h1".into());
+    let mut pdf = Attachment::from_path("/x/informe.pdf");
+    pdf.blake3 = Some("h1".into());
+    let items = [
+        MessageAttachment {
+            attachment: img.clone(),
+            text_path: None,
+        },
+        MessageAttachment {
+            attachment: pdf.clone(),
+            text_path: Some("/x/informe.pdf.txt".into()),
+        },
+    ];
+    insert(&conn, a, None, 42, &items, 50).unwrap();
+    let refs: i64 = conn
+        .query_row("SELECT ref_count FROM blobs WHERE hash = 'h1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(refs, 2, "cada adjunto sostiene una referencia al blob");
+    let back = for_agent(&conn, a).unwrap();
+    assert_eq!(back.len(), 2);
+    assert_eq!(back[0], (42, items[0].clone()));
+    assert_eq!(back[1], (42, items[1].clone()));
+
+    // Sin hash o con un blob que no existe no se registra nada.
+    let sin_hash = MessageAttachment {
+        attachment: Attachment::from_path("/x/otra.png"),
+        text_path: None,
+    };
+    assert!(insert(&conn, a, None, 43, &[sin_hash], 50).is_err());
+    let mut fantasma = Attachment::from_path("/x/otra.png");
+    fantasma.blake3 = Some("nope".into());
+    let fantasma = MessageAttachment {
+        attachment: fantasma,
+        text_path: None,
+    };
+    assert!(insert(&conn, a, None, 44, &[fantasma], 50).is_err());
 }

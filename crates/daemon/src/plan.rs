@@ -676,6 +676,7 @@ impl Runtime {
             cli_model: model.cli_model_id,
             prompt: command.to_string(),
             resume_session: Some(session),
+            attachments: Vec::new(),
         };
         self.launch(launch)
             .await
