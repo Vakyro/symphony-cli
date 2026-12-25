@@ -1107,7 +1107,7 @@ fn tool_line(t: &Value, width: usize) -> Line<'static> {
     let room = width.saturating_sub(tool.chars().count() + 6);
     let cmd: String = cmd.chars().take(room).collect();
     Line::from(vec![
-        dim("  ⚙ "),
+        dim("  "),
         colored(format!("{mark} "), color),
         dim(format!("{tool} {cmd}")),
     ])

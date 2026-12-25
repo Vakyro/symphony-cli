@@ -10,6 +10,10 @@
 
 Symphony is a local runtime written in Rust that coordinates the official AI coding CLIs from a single terminal: **Claude Code, Codex, Kimi Code, Antigravity, Copilot, OpenCode, Junie and Ollama**.
 
+![Gemini creates a file and Claude picks it up with no re-explaining](docs/assets/relevo.gif)
+
+*Real recording; waits are sped up 6x.*
+
 **The problem.** If you use several of these CLIs, they live in separate terminals. When one runs out of quota you open another and explain everything again. And when three agents run at once, each one starts its own builds and tests and your machine grinds to a halt.
 
 **The idea.** Separate the **agent** from the **model**.

@@ -13,6 +13,10 @@ Abres `symphony` en cualquier carpeta, conversas con Claude Code, Codex, Kimi Co
 
 Symphony es un runtime local, escrito en Rust, que coordina los CLIs oficiales de IA para código desde una sola terminal. Hoy funcionan **Claude Code, Codex, Kimi Code, Antigravity (`agy`), Copilot y OpenCode**. Los últimos cuatro llegaron en P11: el cambio de proveedor con handoff está probado con CLIs reales, pero sus skills nativas aún no funcionan en el chat y cada uno tiene sus límites de permisos (ver el [QUICKSTART](QUICKSTART.md#proveedores-y-permisos)).
 
+![Gemini crea un archivo y Claude lo continúa sin que se le explique nada](docs/assets/relevo.gif)
+
+*Grabación real; las esperas van a 6x.*
+
 **El problema.** Si usas varios de estos CLIs, los tienes en terminales separadas. Cuando a uno se le acaba la cuota, abres otro y le vuelves a explicar todo: la tarea, qué archivos tocaste, qué faltaba. Y si corres tres agentes a la vez, cada uno lanza sus builds y tests y la computadora se traba.
 
 **La idea.** Separar al **agente** del **modelo**.
