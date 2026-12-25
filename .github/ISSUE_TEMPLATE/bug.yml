@@ -1,0 +1,39 @@
+name: Algo falla / Bug
+description: Symphony no hace lo que debería / Something doesn't work
+labels: [bug]
+body:
+  - type: textarea
+    id: que-paso
+    attributes:
+      label: Qué pasó y qué esperabas / What happened and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: pasos
+    attributes:
+      label: Cómo repetirlo / Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión / Version
+      description: "`symphony --version`"
+    validations:
+      required: true
+  - type: input
+    id: sistema
+    attributes:
+      label: Sistema y terminal / OS and terminal
+      placeholder: Windows 11, Windows Terminal
+    validations:
+      required: true
+  - type: input
+    id: proveedor
+    attributes:
+      label: Proveedor y modelo, si aplica / Provider and model, if relevant
+  - type: textarea
+    id: registros
+    attributes:
+      label: Registros o captura / Logs or screenshot
+      description: Quita tokens, rutas y datos privados. / Remove tokens, paths and private data.

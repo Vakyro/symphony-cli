@@ -186,7 +186,9 @@ cargo xtask check
 
 ## Contribuir
 
-El proyecto lo construyen agentes de código siguiendo un protocolo que permite que uno retome el trabajo de otro, la misma idea que Symphony aplica al código. Si quieres contribuir, humano o agente, empieza por [`AGENTS.md`](AGENTS.md).
+El proyecto lo construyen agentes de código siguiendo un protocolo que permite que uno retome el trabajo de otro, la misma idea que Symphony aplica al código.
+
+Se aceptan pull requests de cualquiera, en español o en inglés. Los pasos están en [`CONTRIBUTING.md`](CONTRIBUTING.md); los fallos de seguridad se reportan como dice [`SECURITY.md`](SECURITY.md).
 
 ## Licencia
 

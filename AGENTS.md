@@ -3,6 +3,9 @@
 Eres un agente de código trabajando en Symphony CLI, un runtime local en Rust que
 coordina varios CLIs de IA (Claude Code, Codex, Antigravity, Kimi, Copilot).
 
+> ¿Trabajas en un fork para mandar un pull request? Sigue [`CONTRIBUTING.md`](CONTRIBUTING.md).
+> Las fases, `STATUS.md`, las bitácoras y las ramas `phase/…` de abajo son del trabajo interno.
+
 ## Antes de hacer nada
 1. Lee `PLAN.md` §0–§7 si es tu primera sesión en este repo.
 2. Lee `docs/progress/STATUS.md` → te dice fase, paso y próxima acción.
