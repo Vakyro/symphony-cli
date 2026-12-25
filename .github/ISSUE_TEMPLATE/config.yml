@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Fallo de seguridad / Security problem
+    url: https://github.com/Vakyro/symphony-cli/security/advisories/new
+    about: Repórtalo en privado / Report it privately

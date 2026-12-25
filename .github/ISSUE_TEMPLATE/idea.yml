@@ -1,0 +1,20 @@
+name: Idea o mejora / Feature request
+description: Algo que Symphony debería hacer / Something Symphony should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qué problema tienes / What problem you have
+    validations:
+      required: true
+  - type: textarea
+    id: propuesta
+    attributes:
+      label: Qué propones / What you propose
+  - type: checkboxes
+    id: ayuda
+    attributes:
+      label: Colaborar / Help
+      options:
+        - label: Me gustaría hacer el PR / I'd like to send the PR

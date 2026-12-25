@@ -92,7 +92,7 @@ No telemetry, no server and no proxy: each official CLI uses its own login. One 
 
 ## Contributing
 
-Start with [`AGENTS.md`](AGENTS.md) and [`PLAN.md`](PLAN.md) (in Spanish).
+Pull requests are open to anyone, in English or Spanish. The steps are in [`CONTRIBUTING.md`](CONTRIBUTING.md#contributing-to-symphony); report security problems as described in [`SECURITY.md`](SECURITY.md).
 
 ## License
 

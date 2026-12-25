@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Un push nuevo a un PR cancela la corrida anterior de ese PR; en ramas no se cancela nada.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
