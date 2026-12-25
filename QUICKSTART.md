@@ -1,8 +1,8 @@
-# Guía rápida: Usar Symphony v0.1
+# Guía rápida: usar Symphony
 
 ## 0. Requisitos previos
 
-- **Rust 1.95+** y Git instalados
+- **Git**. Rust 1.95+ solo si vas a compilar
 - Al menos uno de estos CLIs instalado y autenticado: **Claude Code**, **Codex**, **Kimi Code**, **Antigravity** (`agy`), **GitHub Copilot CLI** u **OpenCode**
 - Windows, macOS o Linux
 
@@ -20,7 +20,10 @@ copilot --version   # si lo tienes
 
 ## 1. Obtener Symphony
 
-### Opción A (recomendada): instalar globalmente
+### Opción A (recomendada): instalador
+Los comandos para Windows, macOS y Linux están en el [README](README.md#cómo-usar). Dejan `symphony` y `symphonyd` en `~/.cargo/bin`.
+
+### Opción B: instalar desde el código
 Así `symphony` se abre desde cualquier carpeta, no solo desde este repo.
 ```bash
 git clone https://github.com/Vakyro/symphony-cli.git
@@ -41,13 +44,13 @@ symphony --version
 
 **Si `symphony --version` muestra una versión vieja:** hay otra copia antes en el `PATH`. Búscalas todas (PowerShell: `Get-Command symphony -All`; bash: `which -a symphony`) y borra la vieja o pon `~/.cargo/bin` primero. `symphony` y `symphonyd` deben venir del mismo lugar.
 
-### Opción B: solo compilar
+### Opción C: solo compilar
 ```bash
 cargo build -p symphony-cli -p symphony-daemon --release
 # Binarios en target/release/: symphony y symphonyd (.exe en Windows)
 ```
 
-### Opción C: sin instalar (solo dentro del repo)
+### Opción D: sin instalar (solo dentro del repo)
 ```bash
 cd symphony-cli
 # Todos los comandos abajo funcionan con "cargo run -p symphony-cli --"
@@ -84,56 +87,34 @@ symphony
 - ✅ El proyecto Git
 - ✅ Dependencias (pnpm, npm, pip, etc.)
 
-Si todo está verde, pasas a **Home**. Si la carpeta no es un repositorio git (documentos, video, cualquier trabajo que no sea código), prepárala antes con `symphony init --git-init` (ver «Trabajo que no es código»).
+Si todo está verde, pasas al **chat**. Si la carpeta no es un repositorio git (documentos, video, cualquier trabajo que no sea código), prepárala antes con `symphony init --git-init` (ver «Trabajo que no es código»).
 
 ---
 
-## 3. Home: El dashboard
+## 3. El chat
 
-Ves una lista de agentes (vacía la primera vez) y opciones:
+Es la pantalla inicial. Escribe y presiona Enter; `F1` muestra todos los atajos.
 
-```
-SYMPHONY · proyecto-name
+| Tecla | Qué hace |
+|---|---|
+| `Tab` | Busca un modelo por nombre para el próximo mensaje |
+| `/` y `@` | Comandos y archivos del proyecto |
+| `Alt+Enter` | Línea nueva |
+| `↑` `↓` | Tus mensajes anteriores |
+| `Esc` | Borra lo escrito; con el cuadro vacío, interrumpe el turno |
+| `Ctrl+C` dos veces | Sale (los agentes siguen trabajando) |
 
- HOME
+Para adjuntar un archivo arrástralo a la terminal. `/ver <archivo>` lo muestra sin salir.
 
- Agentes         Activos: 0
-
- (lista vacía)
-
-─────────────────────────────────────────────────────────────
-
- [ n ]  Crear agente       [ p ]  Proveedores
- [ r ]  Recuperación       [ q ]  Salir
-
- Presiona : para la barra de comandos
-```
+`symphony talk [nombre]` abre una conversación fuera de tus proyectos y `symphony talk --list` las lista.
 
 ---
 
-## 4. Crear tu primer agente
+## 4. Lanzar un agente
 
-**Opción A: Con menú (teclas)**
-1. Presiona `n`
-2. Escribe la tarea:
-   ```
-   Agregar validación de email con tests
-   ```
-3. Presiona Enter para avanzar por el menú (selecciona proveedor, modelo)
-4. El agente se crea y abre en la vista de trabajo
+Escribe `/spawn <tarea>`. El agente trabaja en su propio worktree y su rama, y aparece en la barra lateral con su RAM y sus tokens. `Ctrl+↑↓` elige uno y `Ctrl+O` lo abre.
 
-**Opción B: Comando rápido (barra de comandos)**
-1. Presiona `:`
-2. Escribe:
-   ```
-   spawn claude/sonnet Agregar validación de email con tests
-   ```
-3. Presiona Enter → agente creado al instante
-
-### ¿Qué hace Symphony?
-- Crea un `worktree` (rama aislada) para el agente
-- Lanza Claude Code (o el modelo que elegiste)
-- Muestra la vista de trabajo del agente en vivo
+Si la RAM está al tope y ya hay otro trabajando, el nuevo espera y arranca solo.
 
 ---
 

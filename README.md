@@ -2,12 +2,14 @@
 
 > Un solo terminal para dirigir a todos tus agentes de código.
 
+[English](README.en.md)
+
 [![CI](https://github.com/Vakyro/symphony-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/Vakyro/symphony-cli/actions/workflows/ci.yml)
-![Estado: v0.9.0](https://img.shields.io/badge/estado-v0.9.0-brightgreen)
+![Estado: v0.10.0](https://img.shields.io/badge/estado-v0.10.0-brightgreen)
 ![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-blue)
 ![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)
 
-**Hoy en `main`: v0.9.0** (multiagente, failover, context engine, plugins, sugerencias, GUI, daemon por proyecto y el endurecimiento de P13); sigue P16 · validación final hacia v1.0. Abres `symphony` en cualquier carpeta, conversas con Claude Code, Codex, Kimi Code, Antigravity, Copilot u OpenCode y puedes pasar de uno a otro a mitad de conversación sin repetir nada. Con el harness de Symphony (por defecto) todos los modelos trabajan con las mismas herramientas.
+Abres `symphony` en cualquier carpeta, conversas con Claude Code, Codex, Kimi Code, Antigravity, Copilot, OpenCode, Junie u Ollama y puedes pasar de uno a otro a mitad de conversación sin repetir nada. Con el harness de Symphony (por defecto) todos los modelos trabajan con las mismas herramientas.
 
 Symphony es un runtime local, escrito en Rust, que coordina los CLIs oficiales de IA para código desde una sola terminal. Hoy funcionan **Claude Code, Codex, Kimi Code, Antigravity (`agy`), Copilot y OpenCode**. Los últimos cuatro llegaron en P11: el cambio de proveedor con handoff está probado con CLIs reales, pero sus skills nativas aún no funcionan en el chat y cada uno tiene sus límites de permisos (ver el [QUICKSTART](QUICKSTART.md#proveedores-y-permisos)).
 
@@ -23,7 +25,7 @@ MODELO  = quien lo ejecuta ahora mismo            → se puede cambiar
 Si Claude se queda sin cuota a media tarea, Symphony le pasa el mismo agente a Codex con un checkpoint que se fue construyendo mientras trabajaba. Codex continúa desde ahí sin que le vuelvas a explicar nada.
 
 > [!NOTE]
-> **v0.9: endurecido, camino a v1.0.** Compila o instala, abre `symphony` y conversa. El roadmap está en [`docs/progress/STATUS.md`](docs/progress/STATUS.md) y el detalle completo en [`PLAN.md`](PLAN.md).
+> **v0.10: camino a v1.0.** Instala, abre `symphony` y conversa. El roadmap está en [`docs/progress/STATUS.md`](docs/progress/STATUS.md) y el detalle completo en [`PLAN.md`](PLAN.md).
 
 ---
 
@@ -37,6 +39,9 @@ La vista inicial de `symphony` es un chat agéntico, como el de Claude Code o Co
 - **Teclas de siempre.** Cursor y borrado por palabras, `Alt+Enter` para una línea nueva, `↑` trae tus mensajes anteriores, `Tab` busca un modelo por nombre, `Esc` interrumpe el turno sin cerrar el chat y `F1` muestra todos los atajos.
 - **Se lee como texto.** Las respuestas en Markdown se muestran formateadas (títulos, listas, código y negritas).
 - **No se traba la máquina.** Las compilaciones y los tests hacen fila, también los del `shell` propio de Symphony, y cada uno usa los procesos que caben en tu RAM.
+- **Mensajes a un agente ocupado.** Si su CLI solo escucha entre turnos, el mensaje espera y entra en el siguiente.
+- **Archivos.** Arrástralos a la terminal para adjuntarlos; `/ver <archivo>` muestra imágenes, Markdown, PDF y Office sin salir.
+- **Fuera de tus proyectos.** `symphony talk [nombre]` abre una conversación suelta, también con un modelo local de Ollama.
 - **Copiar y exportar.** `Ctrl+Y` copia la respuesta, `F2` activa el modo de selección y `Ctrl+E` exporta la conversación completa a Markdown en `.symphony/exports/`.
 - **Se abre desde cualquier carpeta** una vez instalado con `cargo install` (ver [`QUICKSTART.md`](QUICKSTART.md)).
 
@@ -80,9 +85,9 @@ En la misma investigación revisamos las herramientas que ya existen (Claude Squ
 - **Un worktree por agente.** Nunca dos agentes en la misma carpeta.
 - **El trabajo pesado se agenda.** Las llamadas de red corren en paralelo; los builds y tests se limitan.
 - **Reglas antes que ML.** El router, el scheduler y los parsers son deterministas. No hay LLM en el camino crítico.
-- **Local y privado.** Sin telemetría, sin servidor y sin tocar tus credenciales: cada CLI oficial maneja su propio login.
+- **Local y privado.** Sin telemetría, sin servidor y sin proxy: cada CLI oficial maneja su propio login. Una excepción, solo cuando la pides: `symphony usage --live`, `symphony providers` y la pantalla de Proveedores leen el token local de Claude y de Codex para consultar tu propia cuota; no se guarda ni se registra, y `SYMPHONY_NO_LIVE_QUOTAS=1` lo apaga.
 
-**Qué no es:** no reemplaza a Claude Code ni a Codex, no es un proxy ni un SaaS, no extrae tokens OAuth y no es un enjambre autónomo sin control.
+**Qué no es:** no reemplaza a Claude Code ni a Codex, no es un proxy ni un SaaS y no es un enjambre autónomo sin control.
 
 **Métrica de éxito:** 3 agentes, 3 worktrees y 2–3 proveedores a la vez, y la computadora sigue usable.
 
@@ -105,6 +110,7 @@ En la misma investigación revisamos las herramientas que ya existen (Claude Squ
 | P15 · GUI | App de escritorio (Tauri) sobre el mismo daemon | ✅ p15-done |
 | P15.5 · Cambios de rumbo | Daemon y estado **por proyecto**, acceso local total, modelos al día, **harness de Symphony** (mismas herramientas para todos los modelos), proyectos que no son código | ✅ p155-done |
 | P13 · Endurecimiento → **v0.9** | Seguridad, fuzzing, recuperación, rendimiento y disco, docs (mdBook), release en dry run | ✅ **v0.9.0** |
+| P23–P24 · Ligero y confiable → **v0.10** | Chat nuevo, cola de comandos pesados para todos los CLIs, cuotas reales, Junie y Ollama, adjuntos y vista previa, `symphony talk` | ✅ **v0.10.0** |
 | P16 · Validación final → **v1.0** | Checklist de aceptación, E2E, benchmark, validación por tipo de proyecto | 🟡 en curso |
 
 El detalle, paso por paso, está en [`PLAN.md`](PLAN.md).
@@ -121,18 +127,25 @@ caída de Kimi en Windows por la codificación de su salida y los worktrees que 
 
 **Guía completa paso a paso:** [`QUICKSTART.md`](QUICKSTART.md) — desde compilar hasta trabajar en proyectos reales.
 
-TL;DR:
-```bash
-git clone https://github.com/Vakyro/symphony-cli.git
-cd symphony-cli
-cargo install --path crates/cli --locked
-cargo install --path crates/daemon --locked
+Symphony son dos programas, `symphony` y `symphonyd`; instala los dos.
 
-cd /tu/proyecto
-symphony
+**Windows (PowerShell)**
+
+```powershell
+irm https://github.com/Vakyro/symphony-cli/releases/latest/download/symphony-cli-installer.ps1 | iex
+irm https://github.com/Vakyro/symphony-cli/releases/latest/download/symphony-daemon-installer.ps1 | iex
 ```
 
-Necesitas al menos uno de los seis CLIs (Claude Code, Codex, Kimi Code, Antigravity, Copilot u OpenCode) instalado y con sesión iniciada; Symphony no toca tus credenciales. Cada proyecto tiene su propio daemon y su estado en `<proyecto>/.symphony/`; si venías de antes, corre `symphony migrate split` una vez.
+**macOS y Linux**
+
+```bash
+curl -LsSf https://github.com/Vakyro/symphony-cli/releases/latest/download/symphony-cli-installer.sh | sh
+curl -LsSf https://github.com/Vakyro/symphony-cli/releases/latest/download/symphony-daemon-installer.sh | sh
+```
+
+Después, `cd /tu/proyecto` y `symphony`.
+
+Necesitas al menos uno de los CLIs instalado y con sesión iniciada. Cada proyecto tiene su propio daemon y su estado en `<proyecto>/.symphony/`; si venías de antes, corre `symphony migrate split` una vez.
 
 ## Compilar
 

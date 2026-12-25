@@ -2,6 +2,23 @@
 
 Cambios de Symphony CLI por versión. Se genera con `git cliff` (config en `cliff.toml`).
 
+## [0.10.0] - 2026-12-25
+
+### Funcionalidades
+
+- [P22.F0] contrato de adjuntos y esqueletos de Junie y Ollama
+- [P22.A2] pruebas L1 con fixtures y cierre del adapter de Junie
+- [P22.A1] pruebas L1/loopback y perfil de routing barato para Ollama
+- [P23] cola para el shell del harness, tope de procesos, reanudación automática e interrumpir el turno
+- [P23] chat nuevo: cursor, historial, buscador de modelos, Markdown y barra con datos reales
+- [P24] caché de Cargo con un solo dueño, cuota por cuenta, mensajes en cola, espera por RAM y fallos que dicen qué trabajo queda
+- [P24] symphony talk, adjuntos arrastrando el archivo, vista previa y carga por agente
+- [P24] daemon que se apaga sin uso, archivos arrastrados en Windows y texto interrumpido que no se pierde
+- [P24] la cola de comandos pesados cubre a Antigravity y Junie
+
+### Correcciones
+
+- [P22.A1] el servidor falso del test lee la petición completa
 ## [0.9.0] - 2026-12-15
 
 ### Funcionalidades
