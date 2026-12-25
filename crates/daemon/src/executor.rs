@@ -486,6 +486,7 @@ impl Runtime {
             }
         }
         env.extend(crate::gc::cargo_env(&self.home, &l.worktree));
+        env.extend(crate::gc::jobs_env(&self.home));
         env.extend(self.shared_env(&l).await);
         let expanded_attachments = crate::attachments::expand(&l.attachments);
         let spawn_req = SpawnRequest {
@@ -1672,6 +1673,80 @@ impl Runtime {
         self.switch_with_message(agent_id, model_id, None).await
     }
 
+    /// Reanuda a los agentes en `WAITING_PROVIDER` cuando algún proveedor vuelve a servir
+    /// (ADR-0027 §2). Decide la salud: un agotado sigue fuera hasta que pase su reinicio, y si
+    /// vuelve a fallar el agente regresa a la espera con un plazo nuevo. Los que tienen el
+    /// failover apagado siguen esperando al usuario.
+    pub async fn retry_waiting_providers(&self) {
+        let waiting = self
+            .read_op(|c| {
+                let ids: Vec<String> = c
+                    .prepare(
+                        "SELECT id FROM agents
+                         WHERE state = 'WAITING_PROVIDER' AND archived_at IS NULL",
+                    )?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                ids.iter()
+                    .filter_map(|id| id.parse().ok())
+                    .map(|id| repo::get_agent(c, id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap_or_default();
+        for agent in waiting {
+            if agent.failover_policy == FailoverPolicy::None {
+                continue;
+            }
+            let mut choose = crate::routing::Choose {
+                profile: agent
+                    .requested_profile_id
+                    .clone()
+                    .unwrap_or_else(|| self.default_profile()),
+                ..Default::default()
+            };
+            if agent.failover_policy == FailoverPolicy::SameProvider {
+                choose.only_provider = self
+                    .read_op(|c| repo::runs_of(c, agent.id))
+                    .ok()
+                    .and_then(|mut r| r.pop())
+                    .map(|r| r.provider_id);
+            }
+            // Primero lo barato: armar el handoff (git) solo si hay a quién mandarlo.
+            let pick = |choose: &crate::routing::Choose| {
+                self.read_op(|c| self.evaluate(c, choose))
+                    .ok()
+                    .and_then(|d| d.selected.clone().map(|m| (m, d)))
+            };
+            if pick(&choose).is_none() {
+                continue;
+            }
+            choose.needed_context = self.handoff_tokens(agent.id).await;
+            let Some((model, decision)) = pick(&choose) else {
+                continue;
+            };
+            let route = crate::routing::Pending {
+                explanation: decision.explanation.clone(),
+                selected: Some(model.clone()),
+                profile: Some(choose.profile),
+                trigger: symphony_core::RoutingTrigger::Failover,
+                decision,
+            };
+            tracing::info!(agent = %agent.id, %model, "hay proveedor otra vez: el agente se reanuda");
+            if let Err(e) = self.switch_inner(agent.id, &model, None, Some(route)).await {
+                tracing::warn!(agent = %agent.id, error = %e.0, "no se pudo reanudar al agente");
+                continue;
+            }
+            let id = agent.id;
+            let _ = self
+                .writer
+                .write(Box::new(move |t| {
+                    repo::resolve_recovery_items(t, id, "FAILOVER", now_ms())?;
+                    Ok(())
+                }))
+                .await;
+        }
+    }
+
     /// Como `switch`, y además entrega `message` al modelo nuevo: el chat cambia de
     /// proveedor a mitad de conversación sin que el usuario repita nada (P07.5.S6).
     pub async fn switch_with_message(
@@ -2094,6 +2169,16 @@ impl Runtime {
                 agent.state.as_str()
             )));
         }
+        // Sin sesión que reanudar (un turno interrumpido antes de que el CLI la diera): el
+        // mensaje abre un run nuevo con el mismo modelo y el handoff de lo hecho.
+        if last.is_none()
+            && attachments.is_empty()
+            && let Some(run) = self.read_op(|c| repo::runs_of(c, agent_id))?.pop()
+        {
+            return self
+                .switch_with_message(agent_id, &run.model_id, Some(text))
+                .await;
+        }
         let (last, session) = last
             .and_then(|r| {
                 let session = r.cli_session_id.clone()?;
@@ -2395,6 +2480,53 @@ impl Runtime {
             .map_err(op_err)?;
         self.reclaim_disk(false).await;
         Ok(())
+    }
+
+    /// Corta el turno en curso sin terminar al agente: queda `READY`, con su worktree y su
+    /// sesión, a la espera del siguiente mensaje (P23.B2; antes `Esc` no podía hacerlo porque
+    /// `stop` lo deja en `CANCELLED`).
+    pub async fn interrupt(&self, agent_id: AgentId) -> Result<(), AgentOpError> {
+        self.live_parts(agent_id)?;
+        self.control(agent_id, |done| Control::Stop {
+            status: RunStatus::Killed,
+            end: RunEndReason::UserStop,
+            done,
+        })
+        .await;
+        self.writer
+            .write(Box::new(move |t| {
+                let now = now_ms();
+                if let Ok(Some(run)) = repo::current_run(t, agent_id) {
+                    let _ = repo::close_run(
+                        t,
+                        run.id,
+                        RunStatus::Killed,
+                        RunEndReason::UserStop,
+                        None,
+                        now,
+                    );
+                }
+                let agent = repo::get_agent(t, agent_id)?;
+                if matches!(
+                    agent.state,
+                    AgentState::Running | AgentState::WaitingResource | AgentState::Paused
+                ) {
+                    // WAITING_RESOURCE y PAUSED solo vuelven a READY pasando por RUNNING.
+                    if agent.state != AgentState::Running {
+                        repo::set_agent_state(t, agent_id, AgentState::Running, None, now)?;
+                    }
+                    repo::set_agent_state(
+                        t,
+                        agent_id,
+                        AgentState::Ready,
+                        Some("turno interrumpido"),
+                        now,
+                    )?;
+                }
+                Ok(())
+            }))
+            .await
+            .map_err(op_err)
     }
 
     /// Alias de `stop`: no hay una parada más fuerte (`stop` ya mata el árbol completo) (FLOW §7).

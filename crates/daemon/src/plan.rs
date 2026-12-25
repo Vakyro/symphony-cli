@@ -480,8 +480,9 @@ impl Runtime {
 
     /// Cierra el run de la fase terminada (`PHASE_DONE`, `HANDED_OFF`) y abre el siguiente
     /// con el mismo proveedor y modelo, o deja al agente listo si se pidió confirmación.
-    /// Si la sesión llegó al tope de tareas (`compact_every_tasks`), el agente queda listo
-    /// esperando la decisión de la TUI: compactar o permitir una sesión larga (P18.S3).
+    /// Si la sesión llegó al tope de tareas (`compact_every_tasks`), con `phase_start = "ask"`
+    /// el agente espera la decisión de la TUI (P18.S3); con `auto` sigue solo, en una sesión
+    /// nueva con el handoff completo (ADR-0027 §3).
     async fn close_phase_and_continue(
         &self,
         l: &Launch,
@@ -500,10 +501,10 @@ impl Runtime {
         let done_session = self.done_since(run, plan);
         let due = self.compact_due(run, plan, cfg);
         self.clear_plan_done(l.run_id);
-        let asks = due || asks_before_phase(cfg);
+        let asks = asks_before_phase(cfg);
         let phase_title = plan.phases[index].title.clone();
         let compact_every = cfg.compact_every_tasks;
-        self.set_awaiting_compact(agent, due);
+        self.set_awaiting_compact(agent, due && asks);
         self.writer
             .write(Box::new(move |t| {
                 let now = now_ms();
@@ -540,7 +541,7 @@ impl Runtime {
         if asks {
             return Ok(());
         }
-        self.start_phase_run(l.agent_id, Some(l.run_id), index, plan, &l.model_id, false)
+        self.start_phase_run(l.agent_id, Some(l.run_id), index, plan, &l.model_id, due)
             .await
     }
 

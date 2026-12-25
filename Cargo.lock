@@ -2976,6 +2976,7 @@ dependencies = [
  "symphony-adapter-ollama",
  "symphony-core",
  "symphony-protocol",
+ "symphony-scheduler",
  "symphony-store",
  "symphony-testkit",
  "symphony-tui",

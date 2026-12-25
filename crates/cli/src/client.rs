@@ -229,6 +229,16 @@ pub async fn call(
     method: &str,
     params: Value,
 ) -> Result<Value, ClientError> {
+    call_within(conn, method, params, CALL_TIMEOUT).await
+}
+
+/// Como [`call`], con otro plazo (`op.begin` puede esperar su turno un par de minutos).
+pub async fn call_within(
+    conn: &mut Connection<LocalStream>,
+    method: &str,
+    params: Value,
+    limit: Duration,
+) -> Result<Value, ClientError> {
     let id = symphony_core::RunId::new().to_string();
     let exchange = async {
         conn.send(&Message::Request(Request::new(&id, method, params)))
@@ -241,7 +251,7 @@ pub async fn call(
             }
         }
     };
-    match tokio::time::timeout(CALL_TIMEOUT, exchange).await {
+    match tokio::time::timeout(limit, exchange).await {
         Err(_) => Err(ClientError::CallTimeout {
             method: method.to_string(),
         }),

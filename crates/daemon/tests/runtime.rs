@@ -575,6 +575,17 @@ fn cargo_builds_of_agents_share_one_build_dir() {
         std::fs::create_dir_all(&next).unwrap();
         std::fs::write(next.join("Cargo.toml"), "").unwrap();
         assert_ne!(symphony_daemon::gc::cargo_env(&home, &next), env);
+        // Los nombres musicales (P21) también se reparten.
+        let slots: std::collections::HashSet<_> = ["allegro", "adagio", "presto", "andante"]
+            .iter()
+            .map(|n| {
+                let wt = home.join("worktrees").join("p").join(n);
+                std::fs::create_dir_all(&wt).unwrap();
+                std::fs::write(wt.join("Cargo.toml"), "").unwrap();
+                symphony_daemon::gc::cargo_env(&home, &wt)
+            })
+            .collect();
+        assert!(slots.len() > 1, "{slots:?}");
     }
     assert!(
         symphony_daemon::gc::cargo_env(&home, d.path()).is_empty(),
@@ -4555,9 +4566,90 @@ kind = "plan"
 content = "# Plan: rotación\n## Fase 1: primera\n- [ ] uno\n- [ ] dos\n- [ ] tres\n## Fase 2: segunda\n- [ ] cuatro\n- [ ] cinco\n"
 "##;
 
+fn ask_before_each_phase(e: &Env) {
+    std::fs::write(
+        e.home.join("config.toml"),
+        "[plan]\nenabled = true\nphase_start = \"ask\"\nmin_tasks_per_phase = 2\n",
+    )
+    .unwrap();
+}
+
+/// ADR-0027 §3: por defecto (`phase_start = "auto"`) el tope de tareas abre una sesión nueva y
+/// el agente termina sin que nadie confirme nada.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_task_cap_rolls_to_a_new_session_without_asking() {
+    let e = env(THREE_THEN_TWO, None).await;
+    let created = e
+        .runtime
+        .create_agent(req(&e, "Sin parar", Execution::Exact("fake/fast".into())))
+        .await
+        .unwrap();
+    let agent = created.agent_id.to_string();
+    wait_state(&e, &agent, "COMPLETED").await;
+    e.runtime.wait_executors().await;
+    e.writer.handle().flush().await.unwrap();
+    assert_eq!(run_rows(&e, &agent).len(), 2);
+    assert!(first_user_message(&e, &agent, 2).starts_with("Retomas una tarea"));
+    e.writer.shutdown();
+}
+
+/// P23.B2: interrumpir corta el turno y deja el chat listo para el siguiente mensaje.
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupting_a_turn_leaves_the_chat_ready_for_the_next_message() {
+    let e = env("[[step]]\nkind = \"hang\"\n", None).await;
+    let mut r = req(&e, "Hola", Execution::Exact("fake/fast".into()));
+    r.chat = true;
+    let created = e.runtime.create_agent(r).await.unwrap();
+    let agent = created.agent_id.to_string();
+    wait_state(&e, &agent, "RUNNING").await;
+    e.runtime.interrupt(created.agent_id).await.unwrap();
+    wait_state(&e, &agent, "READY").await;
+    assert!(created.worktree.exists());
+    // El chat sigue vivo: acepta otro turno.
+    e.runtime
+        .continue_session(created.agent_id, "otra cosa")
+        .await
+        .unwrap();
+    wait_state(&e, &agent, "RUNNING").await;
+    e.runtime.stop(created.agent_id).await.unwrap();
+    e.writer.shutdown();
+}
+
+/// ADR-0027 §2: un agente sin proveedor vuelve solo cuando alguno se recupera, y no antes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_waiting_for_a_provider_resumes_when_one_recovers() {
+    let e = env_with(&[("alpha", QUOTA), ("beta", SAY)], None).await;
+    set_health(&e, "beta", "EXHAUSTED", "KNOWN", Some(0.0), None).await;
+    let created = e
+        .runtime
+        .create_agent(req(&e, "espera", Execution::Exact("alpha/fast".into())))
+        .await
+        .unwrap();
+    let agent = created.agent_id.to_string();
+    wait_state(&e, &agent, "WAITING_PROVIDER").await;
+    e.runtime.wait_executors().await;
+    e.runtime.retry_waiting_providers().await;
+    wait_state(&e, &agent, "WAITING_PROVIDER").await;
+
+    set_health(&e, "beta", "HEALTHY", "UNKNOWN", None, None).await;
+    e.runtime.retry_waiting_providers().await;
+    wait_state(&e, &agent, "COMPLETED").await;
+    e.runtime.wait_executors().await;
+    e.writer.handle().flush().await.unwrap();
+    assert_eq!(
+        one::<i64>(
+            &e,
+            "SELECT COUNT(*) FROM recovery_items WHERE status = 'OPEN'"
+        ),
+        0
+    );
+    e.writer.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn three_tasks_in_a_session_wait_for_compact_then_handoff() {
     let e = env(THREE_THEN_TWO, None).await;
+    ask_before_each_phase(&e);
     let created = e
         .runtime
         .create_agent(req(
@@ -4625,6 +4717,7 @@ async fn three_tasks_in_a_session_wait_for_compact_then_handoff() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_compact_capable_provider_runs_slash_compact_on_the_same_session() {
     let e = env_with(&[("fake-compact", THREE_THEN_TWO)], None).await;
+    ask_before_each_phase(&e);
     let created = e
         .runtime
         .create_agent(req(

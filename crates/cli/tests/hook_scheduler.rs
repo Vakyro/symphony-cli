@@ -66,6 +66,42 @@ fn emit(home: &Path, agent: &str, run: &str, payload: &str) -> (String, Duration
     )
 }
 
+/// Llama a la herramienta `shell` del broker MCP como lo haría el CLI de un agente.
+fn harness_shell(home: &Path, agent: &str, run: &str, cmd: &str) -> String {
+    use std::io::{BufRead, BufReader};
+    let mut child = symphony(home)
+        .args(["mcp", "serve"])
+        .env("SYMPHONY_AGENT_ID", agent)
+        .env("SYMPHONY_PROJECT_ID", project())
+        .env("SYMPHONY_RUN_ID", run)
+        .env("SYMPHONY_PROVIDER", "anthropic")
+        .env("SYMPHONY_HARNESS", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for m in [
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "clientInfo": { "name": "test", "version": "0" } } }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "shell", "arguments": { "command": cmd } } }),
+    ] {
+        writeln!(stdin, "{m}").unwrap();
+    }
+    let answer = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .find(|l| l.contains("\"id\":2"))
+        .expect("respuesta de shell");
+    let _ = child.kill();
+    let _ = child.wait();
+    answer
+}
+
 type Call = (String, Option<String>, Option<String>, String, i64);
 
 /// (status, queue_reason, blocked_by, enforcement, op_class) de la tool call de `command`.
@@ -156,6 +192,16 @@ fn heavy_tool_waits_for_its_turn_and_is_denied_with_a_reason() {
         ("RUNNING", "HOOK_HOLD", 4)
     );
 
+    // El `shell` del harness pasa por la misma cola (P23.B1), aunque los hooks lo vean como
+    // `mcp__…`: con el slot ocupado, el comando no llega a correr. Lo barato no espera.
+    let out = harness_shell(&home, &a2, &r2, "jest --version; echo CORRIO");
+    assert!(
+        out.contains("pnpm build") && !out.contains("CORRIO"),
+        "{out}"
+    );
+    assert!(harness_shell(&home, &a2, &r2, "echo barato").contains("barato"));
+    assert_eq!(agent_state(&db, &a2), "RUNNING");
+
     // 2. Con el slot ocupado, el segundo espera; al pasar el tope se rechaza con la razón.
     let (out, took) = pre_tool(&home, &a2, &r2, "u2", "pnpm test");
     assert!(took >= Duration::from_secs(2), "esperó {took:?}");
@@ -216,6 +262,13 @@ fn heavy_tool_waits_for_its_turn_and_is_denied_with_a_reason() {
     assert_eq!((c.0.as_str(), c.1), ("RUNNING", None));
     assert_eq!(agent_state(&db, &a2), "RUNNING");
     assert_eq!(call_of(&db, "pnpm build").0, "DONE");
+
+    // Con turno libre el comando del harness corre, y suelta el slot al terminar.
+    post_tool(&home, &a2, &r2, "u3");
+    for _ in 0..2 {
+        let out = harness_shell(&home, &a1, &r1, "jest --version; echo CORRIO");
+        assert!(out.contains("CORRIO"), "{out}");
+    }
 
     assert!(stop_daemon(&home).status.success(), "daemon stop");
 }

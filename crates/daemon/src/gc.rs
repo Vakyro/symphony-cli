@@ -57,8 +57,13 @@ pub fn cargo_env(home: &Path, worktree: &Path) -> Vec<(String, String)> {
         .file_name()
         .and_then(|n| n.to_str())
         .and_then(|n| n.rsplit('-').next())
-        .and_then(|n| n.parse::<u32>().ok())
-        .map_or(0, |n| n % TARGET_SLOTS);
+        // Desde P21 los agentes tienen nombre (`allegro`): se reparte por sus letras. Antes todos
+        // caían en la carpeta 0 y hacían fila por el candado de Cargo.
+        .map_or(0, |n| {
+            n.parse::<u32>()
+                .unwrap_or_else(|_| n.to_lowercase().bytes().map(u32::from).sum())
+                % TARGET_SLOTS
+        });
     vec![(
         "CARGO_BUILD_BUILD_DIR".into(),
         cargo_cache(home)
@@ -66,6 +71,36 @@ pub fn cargo_env(home: &Path, worktree: &Path) -> Vec<(String, String)> {
             .display()
             .to_string(),
     )]
+}
+
+/// Variables con las que cada herramienta limita sus procesos en paralelo.
+const JOB_VARS: [&str; 3] = [
+    "CARGO_BUILD_JOBS",
+    "NEXTEST_TEST_THREADS",
+    "VITEST_MAX_WORKERS",
+];
+
+/// Procesos en paralelo que caben por comando pesado: el 60 % de la RAM a 1.5 GB cada uno (el
+/// pico medido de `rustc`, `cl` y `node` fue 1.1–1.9 GB), repartido entre los slots.
+fn jobs_for(ram_bytes: u64, cpus: usize, heavy_slots: usize) -> usize {
+    let fit = ram_bytes / 5 * 3 / (1536 * 1024 * 1024);
+    (usize::try_from(fit).unwrap_or(usize::MAX) / heavy_slots.max(1)).clamp(1, cpus.max(1))
+}
+
+/// Tope de paralelismo para los comandos de un agente. Lo que el usuario ya fijó no se toca.
+pub fn jobs_env(home: &Path) -> Vec<(String, String)> {
+    let slots = symphony_core::load_or_create(&symphony_core::SymphonyHome::user_for(home))
+        .map(|c| symphony_scheduler::Limits::from_config(&c.performance).max_heavy)
+        .unwrap_or(1);
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let jobs = jobs_for(sys.total_memory(), cpus, slots).to_string();
+    JOB_VARS
+        .iter()
+        .filter(|k| std::env::var_os(k).is_none())
+        .map(|k| ((*k).to_string(), jobs.clone()))
+        .collect()
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -135,5 +170,19 @@ impl Runtime {
                 Ok(())
             }))
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_jobs_follow_the_ram_not_just_the_cpus() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(jobs_for(16 * GB, 8, 1), 6);
+        assert_eq!(jobs_for(16 * GB, 8, 3), 2);
+        assert_eq!(jobs_for(4 * GB, 8, 3), 1, "nunca cero");
+        assert_eq!(jobs_for(128 * GB, 8, 1), 8, "ni más que los hilos");
     }
 }

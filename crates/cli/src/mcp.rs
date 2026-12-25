@@ -75,6 +75,39 @@ impl Broker {
         let mut conn = client::connect_or_start(&self.home).await.map_err(fail)?;
         client::call(&mut conn, method, params).await.map_err(fail)
     }
+
+    /// Pide turno al daemon si el comando es pesado (compilar, probar, instalar). `Some(op)` si
+    /// ocupa un slot que hay que soltar. Sin agente o sin daemon, el comando corre igual.
+    async fn begin(&self, command: &str) -> Result<Option<String>, ErrorData> {
+        if self.agent.is_none() || !symphony_scheduler::classify("shell", Some(command)).is_heavy()
+        {
+            return Ok(None);
+        }
+        let provider = env("SYMPHONY_PROVIDER");
+        let hold = symphony_adapter_common::hooks::HoldTimes::for_provider(provider.as_deref())
+            .client_secs;
+        let op = format!("shell:{}", symphony_core::RunId::new());
+        let params = json!({
+            "op": op, "command": command, "provider": provider, "agent_id": self.agent,
+        });
+        let asked = async {
+            let mut conn = client::connect_or_start(&self.home).await.ok()?;
+            client::call_within(
+                &mut conn,
+                "op.begin",
+                params,
+                std::time::Duration::from_secs(hold),
+            )
+            .await
+            .ok()
+        }
+        .await;
+        match asked {
+            Some(v) if v["decision"] == "deny" => Err(fail(text_of(&v, "reason"))),
+            Some(v) if v["held"] == true => Ok(Some(op)),
+            _ => Ok(None),
+        }
+    }
 }
 
 fn text_of(v: &Value, key: &str) -> String {
@@ -279,14 +312,18 @@ impl Broker {
         description = "Run a shell command and return its exit code, stdout and stderr. Commands that exceed the time limit are killed."
     )]
     async fn shell(&self, Parameters(a): Parameters<ShellArgs>) -> Result<String, ErrorData> {
-        harness::shell(
+        let op = self.begin(&a.command).await?;
+        let out = harness::shell(
             &self.root,
             &a.command,
             a.cwd.as_deref(),
             a.timeout_secs.map(std::time::Duration::from_secs),
         )
-        .await
-        .map_err(fail)
+        .await;
+        if let Some(op) = op {
+            let _ = self.ask("op.end", json!({ "op": op })).await;
+        }
+        out.map_err(fail)
     }
 }
 

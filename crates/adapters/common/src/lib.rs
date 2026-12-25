@@ -332,6 +332,9 @@ pub fn broker(req: &SpawnRequest) -> Option<(HookCommand, Vec<(String, String)>)
             (k.starts_with("SYMPHONY_") && !is_internal_env(k))
                 || k == "CARGO_TARGET_DIR"
                 || k == "CARGO_BUILD_BUILD_DIR"
+                || k == "CARGO_BUILD_JOBS"
+                || k == "NEXTEST_TEST_THREADS"
+                || k == "VITEST_MAX_WORKERS"
         })
         .cloned()
         .collect();

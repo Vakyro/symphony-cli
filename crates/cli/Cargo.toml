@@ -24,6 +24,7 @@ path = "src/main.rs"
 symphony-adapter-common = { path = "../adapters/common" }
 symphony-adapter-ollama = { path = "../adapters/ollama" }
 symphony-core = { path = "../core" }
+symphony-scheduler = { path = "../scheduler" }
 symphony-protocol = { path = "../protocol" }
 symphony-tui = { path = "../tui" }
 clap.workspace = true

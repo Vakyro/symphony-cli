@@ -39,7 +39,7 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// P13.S5). Si la cortara antes, se saltaría el cierre (registro de la herramienta, estado
 /// del agente, respuesta `deny`) y el hook leería el corte como «sin veto».
 fn request_deadline(state: &State, req: &Request) -> Duration {
-    if req.method == "hook.emit" {
+    if matches!(req.method.as_str(), "hook.emit" | "op.begin") {
         let provider = req.params.get("provider").and_then(Value::as_str);
         return state.scheduling.hold_for(provider) + HOOK_TIMEOUT_MARGIN;
     }
@@ -643,6 +643,8 @@ async fn dispatch(req: Request, state: &State) -> Response {
             Response::ok(req.id, json!({ "stopping": true }))
         }
         "hook.emit" => hook_emit(req, state).await,
+        "op.begin" => op_begin(req, state).await,
+        "op.end" => op_end(&req, state),
         "providers.list" => providers_list(req, state).await,
         "usage.get" => usage_get(req, state),
         "usage.live" => usage_live(req, state).await,
@@ -664,6 +666,7 @@ async fn dispatch(req: Request, state: &State) -> Response {
         "agent.pause" => agent_pause(req, state).await,
         "agent.resume" => agent_resume(req, state).await,
         "agent.stop" => agent_stop(req, state).await,
+        "agent.interrupt" => agent_interrupt(req, state).await,
         "agent.kill" => agent_kill(req, state).await,
         "agent.switch" => agent_switch(req, state).await,
         "agent.next_phase" => agent_next_phase(req, state).await,
@@ -1239,6 +1242,17 @@ async fn agent_stop(req: Request, state: &State) -> Response {
     };
     match state.runtime.stop(agent_id).await {
         Ok(()) => Response::ok(req.id, json!({ "ok": true, "state": "CANCELLED" })),
+        Err(e) => Response::error(req.id, "agent_error", e.0),
+    }
+}
+
+async fn agent_interrupt(req: Request, state: &State) -> Response {
+    let agent_id = match resolve_agent_id(state, &req.params) {
+        Ok(id) => id,
+        Err(e) => return Response::error(req.id, "agent_not_found", e),
+    };
+    match state.runtime.interrupt(agent_id).await {
+        Ok(()) => Response::ok(req.id, json!({ "ok": true, "state": "READY" })),
         Err(e) => Response::error(req.id, "agent_error", e.0),
     }
 }
@@ -2458,6 +2472,89 @@ async fn hook_emit(req: Request, state: &State) -> Response {
         ),
         None => Response::ok(req.id, json!({ "decision": "allow", "events": n })),
     }
+}
+
+/// Turno para un comando del `shell` del harness (P23.B1). Los hooks ven esa herramienta como
+/// `mcp__…` y la clasifican como red, y varios CLIs ni siquiera tienen hooks: sin esto ningún
+/// `cargo test` del harness pasaba por la cola. El broker pide el turno antes de lanzar el
+/// comando y avisa con `op.end` al terminar; si muere, el slot caduca (`LEASE_MS`).
+async fn op_begin(req: Request, state: &State) -> Response {
+    use crate::scheduling::{Submitted, Waited, denial_text};
+    use symphony_core::AgentState;
+
+    let text = |k: &str| req.params.get(k).and_then(Value::as_str).unwrap_or("");
+    let (op, command) = (text("op").to_string(), text("command").to_string());
+    let class = symphony_scheduler::classify("shell", Some(&command));
+    let agent = text("agent_id").parse::<symphony_core::AgentId>().ok();
+    let (false, true, Some(agent)) = (op.is_empty(), class.is_heavy(), agent) else {
+        return Response::ok(req.id, json!({ "decision": "allow", "held": false }));
+    };
+    let known = state
+        .reader
+        .lock()
+        .ok()
+        .and_then(|c| repo::get_agent(&c, agent).ok());
+    let Some(known) = known else {
+        return Response::error(req.id, "unknown_agent", "el agente no existe");
+    };
+    let request = symphony_scheduler::Request {
+        id: op.clone(),
+        tag: op,
+        agent: agent.to_string(),
+        agent_label: format!("Agent #{}", known.number),
+        class,
+        priority: i32::try_from(known.priority).unwrap_or(0),
+        command: Some(command),
+        now_ms: now_ms(),
+    };
+    let queued = match state.scheduling.submit(request) {
+        Submitted::Run { held } => {
+            return Response::ok(req.id, json!({ "decision": "allow", "held": held }));
+        }
+        Submitted::Queued(q) => q,
+    };
+    let hold = state
+        .scheduling
+        .hold_for(req.params.get("provider").and_then(Value::as_str));
+    let why = symphony_scheduler::explain(&queued.reason);
+    let (scheduling, writer) = (state.scheduling.clone(), state.writer.clone());
+    // En su propia tarea, como en `gate_heavy_tool`: si el request vence, el estado del agente
+    // vuelve igual a RUNNING.
+    let waited = tokio::spawn(async move {
+        let set = |from: AgentState, to: AgentState, why: Option<String>| {
+            writer.write(Box::new(move |t| {
+                if repo::get_agent(t, agent).is_ok_and(|a| a.state == from) {
+                    let _ = repo::set_agent_state(t, agent, to, why.as_deref(), now_ms());
+                }
+                Ok(())
+            }))
+        };
+        let _ = set(AgentState::Running, AgentState::WaitingResource, Some(why)).await;
+        let outcome = scheduling.wait(queued, hold).await;
+        let _ = set(AgentState::WaitingResource, AgentState::Running, None).await;
+        outcome
+    })
+    .await;
+    match waited {
+        Ok(Waited::TimedOut { reason }) => Response::ok(
+            req.id,
+            json!({ "decision": "deny", "reason": denial_text(&reason, hold) }),
+        ),
+        Ok(Waited::Granted { .. }) => {
+            Response::ok(req.id, json!({ "decision": "allow", "held": true }))
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "la espera de op.begin terminó sin cierre");
+            Response::ok(req.id, json!({ "decision": "allow", "held": false }))
+        }
+    }
+}
+
+fn op_end(req: &Request, state: &State) -> Response {
+    if let Some(op) = req.params.get("op").and_then(Value::as_str) {
+        state.scheduling.release(op);
+    }
+    Response::ok(req.id.clone(), json!({ "ok": true }))
 }
 
 /// Decisión del scheduler sobre un `PreToolUse`: `None` deja correr; `Some(razón)` rechaza.
