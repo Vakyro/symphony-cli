@@ -182,6 +182,7 @@ fn spawn_uses_headless_stream_json_and_injects_hooks_per_invocation() {
         model: "sonnet".into(),
         prompt: "hola".into(),
         session_id: Some("7f0c7b3e-2c7e-4a58-9d9e-8e1b1c4f0a11".into()),
+        attachments: Vec::new(),
         hook: Some(hook.clone()),
         env: vec![("SYMPHONY_AGENT_ID".into(), "a1".into())],
     };
@@ -297,6 +298,7 @@ fn live_detect_and_short_turn() {
         model: "haiku".into(),
         prompt: "Reply with the single word: ok".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: None,
         env: vec![],
     };
@@ -378,6 +380,7 @@ fn shared_skills_plugin_and_extra_mcp_servers_are_registered_per_invocation() {
         model: "sonnet".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         // Sin hook no hay broker propio, pero los servidores del usuario igual se registran.
         hook: None,
         env: vec![
@@ -429,6 +432,7 @@ fn permission_mode_comes_from_the_config() {
         model: "sonnet".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: None,
         env: vec![],
     };
@@ -478,6 +482,7 @@ fn spawn_and_resume_ask_for_partial_messages() {
         model: "sonnet".into(),
         prompt: "hola".into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: None,
         env: vec![],
     };
@@ -507,6 +512,7 @@ fn the_symphony_harness_turns_off_claudes_own_tools() {
             model: "sonnet".into(),
             prompt: "hola".into(),
             session_id: None,
+            attachments: Vec::new(),
             hook: Some(hook.clone()),
             env,
         };
@@ -545,4 +551,57 @@ fn the_symphony_harness_turns_off_claudes_own_tools() {
             .any(|a| a == "--tools" || a == "--append-system-prompt"),
         "{off:?}"
     );
+}
+
+#[test]
+fn attachments_use_at_mentions_in_frame_attachments_without_extra_cli_flags() {
+    use symphony_core::Attachment;
+
+    let a = adapter();
+    let img = Attachment::from_path("/tmp/captura.png");
+    let doc = Attachment::from_path("/tmp/mi informe.pdf");
+    let req = SpawnRequest {
+        worktree: std::env::temp_dir(),
+        model: "sonnet".into(),
+        prompt: "revisa".into(),
+        session_id: None,
+        attachments: vec![img, doc],
+        hook: None,
+        env: Vec::new(),
+    };
+
+    let spec = a.spawn_spec(&req).unwrap();
+    let args: Vec<String> = spec
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!args.iter().any(|x| x.contains("captura.png")));
+    assert!(!args.iter().any(|x| x.contains("informe.pdf")));
+
+    let framed = a.frame_attachments("revisa", &req.attachments);
+    assert!(framed.contains("@/tmp/captura.png (image/png)"), "{framed}");
+    assert!(
+        framed.contains("@\"/tmp/mi informe.pdf\" (application/pdf)"),
+        "{framed}"
+    );
+    assert_eq!(a.frame_attachments("sin nada", &[]), "sin nada");
+
+    // `resume_spec` tampoco agrega flags de archivo y `encode_user_message` envía las menciones `@`.
+    let resume_args: Vec<String> = a
+        .resume_spec(&ResumeRequest {
+            spawn: req,
+            cli_session_id: "prev-session".into(),
+        })
+        .unwrap()
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!resume_args.iter().any(|x| x.contains("captura.png")));
+    assert!(!resume_args.iter().any(|x| x.contains("informe.pdf")));
+
+    let wire = a.encode_user_message(&framed).expect("stream-json activo");
+    let v: Value = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(v["message"]["content"].as_str(), Some(framed.as_str()));
 }

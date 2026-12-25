@@ -66,6 +66,61 @@ fn emit(home: &Path, agent: &str, run: &str, payload: &str) -> (String, Duration
     )
 }
 
+/// Llama a la herramienta `shell` del broker MCP como lo haría el CLI de un agente.
+fn harness_shell(home: &Path, agent: &str, run: &str, cmd: &str) -> String {
+    use std::io::{BufRead, BufReader};
+    let mut child = symphony(home)
+        .args(["mcp", "serve"])
+        .env("SYMPHONY_AGENT_ID", agent)
+        .env("SYMPHONY_PROJECT_ID", project())
+        .env("SYMPHONY_RUN_ID", run)
+        .env("SYMPHONY_PROVIDER", "anthropic")
+        .env("SYMPHONY_HARNESS", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for m in [
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "clientInfo": { "name": "test", "version": "0" } } }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "shell", "arguments": { "command": cmd } } }),
+    ] {
+        writeln!(stdin, "{m}").unwrap();
+    }
+    let answer = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .find(|l| l.contains("\"id\":2"))
+        .expect("respuesta de shell");
+    let _ = child.kill();
+    let _ = child.wait();
+    answer
+}
+
+/// Corre `cargo <args>` a través del envoltorio, como lo haría Antigravity.
+fn shim_cargo(home: &Path, agent: &str, args: &[&str]) -> (std::process::Output, Duration) {
+    let shims = home.join("shims");
+    std::fs::create_dir_all(&shims).unwrap();
+    let link = shims.join(format!("cargo{}", std::env::consts::EXE_SUFFIX));
+    if !link.exists() {
+        std::fs::copy(env!("CARGO_BIN_EXE_symphony"), &link).unwrap();
+    }
+    let t = Instant::now();
+    let out = Command::new(&link)
+        .args(args)
+        .env("SYMPHONY_HOME", home)
+        .env("SYMPHONYD", symphonyd())
+        .env("SYMPHONY_AGENT_ID", agent)
+        .output()
+        .unwrap();
+    (out, t.elapsed())
+}
+
 type Call = (String, Option<String>, Option<String>, String, i64);
 
 /// (status, queue_reason, blocked_by, enforcement, op_class) de la tool call de `command`.
@@ -156,6 +211,43 @@ fn heavy_tool_waits_for_its_turn_and_is_denied_with_a_reason() {
         ("RUNNING", "HOOK_HOLD", 4)
     );
 
+    // El `shell` del harness pasa por la misma cola (P23.B1), aunque los hooks lo vean como
+    // `mcp__…`: con el slot ocupado, el comando no llega a correr. Lo barato no espera.
+    let out = harness_shell(&home, &a2, &r2, "jest --version; echo CORRIO");
+    assert!(
+        out.contains("pnpm build") && !out.contains("CORRIO"),
+        "{out}"
+    );
+    assert!(harness_shell(&home, &a2, &r2, "echo barato").contains("barato"));
+    assert_eq!(agent_state(&db, &a2), "RUNNING");
+
+    // El envoltorio de los CLIs sin harness: lo barato pasa directo, con su salida y su código.
+    let (out, _) = shim_cargo(&home, &a2, &["--version"]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).starts_with("cargo "));
+    // Lo pesado espera: con el slot ocupado sigue sin correr después del tope del daemon.
+    let shim = {
+        let (home, a2) = (home.clone(), a2.clone());
+        std::thread::spawn(move || {
+            shim_cargo(
+                &home,
+                &a2,
+                &["test", "--manifest-path", "no-existe/Cargo.toml"],
+            )
+        })
+    };
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!shim.is_finished(), "corrió sin turno");
+    post_tool(&home, &a1, &r1, "u1");
+    let (out, took) = shim.join().unwrap();
+    assert!(took >= Duration::from_secs(3));
+    assert_eq!(
+        out.status.code(),
+        Some(101),
+        "el código de cargo llega intacto"
+    );
+    // Se vuelve a ocupar el slot para lo que sigue.
+    pre_tool(&home, &a1, &r1, "u1b", "pnpm build");
+
     // 2. Con el slot ocupado, el segundo espera; al pasar el tope se rechaza con la razón.
     let (out, took) = pre_tool(&home, &a2, &r2, "u2", "pnpm test");
     assert!(took >= Duration::from_secs(2), "esperó {took:?}");
@@ -209,13 +301,20 @@ fn heavy_tool_waits_for_its_turn_and_is_denied_with_a_reason() {
     assert_eq!(c.2.as_deref(), Some(id_of(&db, "pnpm build").as_str()));
     assert!(c.1.unwrap().contains("slot pesado"));
 
-    post_tool(&home, &a1, &r1, "u1");
+    post_tool(&home, &a1, &r1, "u1b");
     let (out, _) = waiter.join().unwrap();
     assert!(out.is_empty(), "al tener turno no imprime nada: {out}");
     let c = call_of(&db, "pnpm test --filter api");
     assert_eq!((c.0.as_str(), c.1), ("RUNNING", None));
     assert_eq!(agent_state(&db, &a2), "RUNNING");
     assert_eq!(call_of(&db, "pnpm build").0, "DONE");
+
+    // Con turno libre el comando del harness corre, y suelta el slot al terminar.
+    post_tool(&home, &a2, &r2, "u3");
+    for _ in 0..2 {
+        let out = harness_shell(&home, &a1, &r1, "jest --version; echo CORRIO");
+        assert!(out.contains("CORRIO"), "{out}");
+    }
 
     assert!(stop_daemon(&home).status.success(), "daemon stop");
 }

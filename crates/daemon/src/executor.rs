@@ -38,6 +38,71 @@ const CPU_ALIVE_MS: u64 = 200;
 /// de una hora cae aquí. Configurable si alguien lo necesita.
 const CPU_BEAT_MAX_SILENCE: Duration = Duration::from_secs(60 * 60);
 
+/// Lo más que un agente espera a que baje la RAM antes de arrancar igual.
+const RAM_MAX_WAIT: Duration = Duration::from_secs(10 * 60);
+/// Cada cuánto se vuelve a mirar (la RAM se muestrea cada 5 s).
+const RAM_POLL: Duration = Duration::from_secs(6);
+
+/// Un worktree nace sin `node_modules`: decirlo ahorra la primera verificación fallida (SYM-04).
+/// Lo instala el agente con su `shell`, así pasa por la cola de comandos pesados.
+/// ponytail: solo Node en la raíz; otros proyectos usan `[worktree] prepare` de `project.toml`.
+fn missing_deps_hint(worktree: &Path) -> Option<String> {
+    if worktree.join("node_modules").exists() {
+        return None;
+    }
+    let command = [
+        (
+            "pnpm-lock.yaml",
+            "pnpm install --frozen-lockfile --prefer-offline",
+        ),
+        ("bun.lock", "bun install --frozen-lockfile"),
+        ("bun.lockb", "bun install --frozen-lockfile"),
+        ("yarn.lock", "yarn install --frozen-lockfile"),
+        (
+            "package-lock.json",
+            "npm ci --prefer-offline --no-audit --no-fund",
+        ),
+    ]
+    .into_iter()
+    .find(|(lock, _)| worktree.join(lock).is_file())?
+    .1;
+    Some(format!(
+        "\n\n(Este worktree es nuevo y no tiene `node_modules`. Antes de compilar o probar corre \
+         `{command}`.)"
+    ))
+}
+
+/// Deja al día los envoltorios y devuelve un `PATH` que empieza por ellos. `None` (y el CLI corre
+/// sin cola) si no se pueden crear.
+fn shims_path(home: &Path, symphony: &Path) -> Option<String> {
+    let dir = home.join(symphony_adapter_common::SHIMS_DIR);
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = |p: &Path| {
+        std::fs::metadata(p)
+            .and_then(|m| Ok((m.len(), m.modified()?)))
+            .ok()
+    };
+    let current = stamp(symphony)?;
+    for name in symphony_adapter_common::SHIMS {
+        let link = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if stamp(&link) == Some(current) {
+            continue;
+        }
+        // Uno viejo en uso no se puede borrar en Windows: sirve igual, se renueva otro día.
+        let _ = std::fs::remove_file(&link);
+        if !link.exists()
+            && std::fs::hard_link(symphony, &link).is_err()
+            && let Err(e) = std::fs::copy(symphony, &link)
+        {
+            tracing::warn!(link = %link.display(), error = %e, "no se pudo crear el envoltorio");
+            return None;
+        }
+    }
+    let mut dirs = vec![dir];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH")?));
+    std::env::join_paths(dirs).ok()?.into_string().ok()
+}
+
 /// Límites del SO según `[performance]` del `config.toml` (se relee en cada lanzamiento).
 pub(crate) fn os_limits(home: &Path) -> symphony_process::Limits {
     let limits = symphony_core::load_or_create(&symphony_core::SymphonyHome::user_for(home))
@@ -117,6 +182,8 @@ pub(crate) struct Launch {
     pub prompt: String,
     /// Sesión del CLI a continuar (`resume_spec`) en vez de abrir una nueva.
     pub resume_session: Option<String>,
+    /// Adjuntos ya validados y guardados en el object store (P22.A3, ADR-0026 §1).
+    pub attachments: Vec<symphony_store::attachments::MessageAttachment>,
 }
 
 /// Órdenes para el executor vivo de un agente.
@@ -281,7 +348,59 @@ impl Runtime {
         &self,
         l: Launch,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(self.launch_inner(l))
+        Box::pin(async move {
+            if !self.must_wait_for_ram(&l) {
+                return self.launch_inner(l).await;
+            }
+            let rt = self.clone();
+            self.pumps
+                .spawn(async move { rt.launch_when_ram_allows(l).await });
+            Ok(())
+        })
+    }
+
+    /// Con la RAM por encima del techo del perfil no se suma otro agente. El chat arranca siempre
+    /// (alguien está esperando su respuesta) y también el único agente: nadie más va a soltar RAM.
+    fn must_wait_for_ram(&self, l: &Launch) -> bool {
+        self.scheduling.get().is_some_and(|s| s.ram_is_short())
+            && self.live.lock().is_ok_and(|live| !live.is_empty())
+            && !self.task_is_chat(l.task_id)
+    }
+
+    /// Espera su turno en `WAITING_RESOURCE` y arranca cuando baja la RAM o tras
+    /// [`RAM_MAX_WAIT`]. De uno en uno: el siguiente ve la RAM que tomó el anterior.
+    async fn launch_when_ram_allows(&self, l: Launch) {
+        let agent = l.agent_id;
+        let set = |from: AgentState, to: AgentState, why: Option<&'static str>| {
+            self.writer.write(Box::new(move |t| {
+                if repo::get_agent(t, agent)?.state == from {
+                    repo::set_agent_state(t, agent, to, why, now_ms())?;
+                }
+                Ok(())
+            }))
+        };
+        let why = "falta RAM para otro agente: arranca solo cuando baje";
+        let _ = set(AgentState::Running, AgentState::WaitingResource, Some(why)).await;
+        let _turn = self.launch_turn.lock().await;
+        let started = std::time::Instant::now();
+        loop {
+            // La espera no es silencio: el watchdog no debe darlo por colgado.
+            self.beat(l.run_id);
+            let waiting = self
+                .read_op(|c| repo::get_agent(c, agent))
+                .is_ok_and(|a| a.state == AgentState::WaitingResource);
+            if !waiting {
+                return; // Lo detuvieron o lo cambiaron mientras esperaba.
+            }
+            if started.elapsed() >= RAM_MAX_WAIT || !self.must_wait_for_ram(&l) {
+                break;
+            }
+            tokio::time::sleep(RAM_POLL).await;
+        }
+        let _ = set(AgentState::WaitingResource, AgentState::Running, None).await;
+        if self.launch_inner(l).await.is_ok() {
+            tokio::time::sleep(RAM_POLL).await;
+        }
     }
 
     /// Skills y servidores MCP compartidos para este run (P09.S9): deja al día su índice y
@@ -431,7 +550,7 @@ impl Runtime {
     async fn launch_inner(&self, l: Launch) -> Result<(), String> {
         self.refresh_graph(&l.worktree, Some(l.project_id.to_string()));
         let prompt = with_graph_context(&l.prompt, l.resume_session.is_some(), || {
-            self.graph_context(&l.worktree)
+            self.graph_context(&l.worktree) + &missing_deps_hint(&l.worktree).unwrap_or_default()
         });
         let main_workspace = self.watch_main_workspace(l.project_id).await;
         let mut env = vec![
@@ -483,17 +602,28 @@ impl Runtime {
                 ));
             }
         }
-        env.extend(crate::gc::cargo_env(&self.home, &l.worktree));
+        env.extend(self.build_env(&l.worktree));
+        // Antigravity y Junie usan sus propias herramientas: sus comandos pesados piden turno a
+        // través de los envoltorios (ADR-0028 §3).
+        if matches!(l.provider_id.as_str(), "google" | "junie")
+            && let Some(hook) = &self.hook
+            && let Some(path) = shims_path(&self.home, &hook.program)
+        {
+            env.push(("PATH".into(), path));
+        }
         env.extend(self.shared_env(&l).await);
+        let expanded_attachments = crate::attachments::expand(&l.attachments);
         let spawn_req = SpawnRequest {
             worktree: l.worktree.clone(),
             model: l.cli_model.clone(),
             prompt: prompt.clone(),
             session_id: None,
+            attachments: expanded_attachments.clone(),
             hook: self.hook.clone(),
             env,
         };
         // El prompt inicial (objetivo o handoff) es el primer mensaje del run (P06.S2).
+        let prompt_at = now_ms();
         let prompt_ev = BusEvent {
             project_id: l.project_id.to_string(),
             agent_id: Some(l.agent_id.to_string()),
@@ -504,10 +634,20 @@ impl Runtime {
             event: AgentEvent::UserMessage {
                 text: crate::plan::without_instructions(&l.prompt).to_string(),
             },
-            occurred_at: now_ms(),
+            occurred_at: prompt_at,
         };
         if self.bus.publish(prompt_ev).await.is_err() {
             return Err("la base de datos no acepta escrituras".into());
+        }
+        if !l.attachments.is_empty() {
+            crate::attachments::persist(
+                &self.writer,
+                l.agent_id,
+                Some(l.run_id),
+                prompt_at,
+                &l.attachments,
+            )
+            .await?;
         }
         let started = async {
             let mut spec = match &l.resume_session {
@@ -545,6 +685,7 @@ impl Runtime {
                 other => other.map_err(|e| e.to_string()),
             };
             let framed = l.adapter.frame_prompt(&prompt, &l.worktree);
+            let framed = l.adapter.frame_attachments(&framed, &expanded_attachments);
             exited_early(proc.write_stdin(&l.adapter.encode_prompt(&framed)).await)?;
             if l.adapter.close_stdin_after_prompt() {
                 exited_early(proc.close_stdin().await)?;
@@ -1062,10 +1203,41 @@ impl Runtime {
         }
     }
 
+    /// « · trabajo guardado: 3 commits y cambios sin commitear en `symphony/allegro`», o vacío si
+    /// no dejó nada. Un `FAILED` con trabajo hecho no es lo mismo que uno que no arrancó.
+    pub(crate) async fn work_left(&self, l: &Launch) -> String {
+        let Ok(wt) = self.read_op(|c| {
+            let agent = repo::get_agent(c, l.agent_id)?;
+            agent
+                .worktree_id
+                .map(|w| repo::get_worktree(c, w))
+                .transpose()
+        }) else {
+            return String::new();
+        };
+        let Some(wt) = wt else { return String::new() };
+        tokio::task::spawn_blocking(move || {
+            let repo = Repo::at(&wt.path);
+            let commits = repo.commits_ahead(&wt.base_ref, "HEAD").unwrap_or(0);
+            let dirty = !repo.has_no_work().unwrap_or(true);
+            let what = match (commits, dirty) {
+                (0, false) => return String::new(),
+                (0, true) => "cambios sin commitear".to_string(),
+                (1, false) => "1 commit".to_string(),
+                (n, false) => format!("{n} commits"),
+                (1, true) => "1 commit y cambios sin commitear".to_string(),
+                (n, true) => format!("{n} commits y cambios sin commitear"),
+            };
+            format!(" · trabajo guardado: {what} en `{}`", wt.branch)
+        })
+        .await
+        .unwrap_or_default()
+    }
+
     /// Run `FAILED/CRASH`, agente `FAILED` con razón y recovery item `EXECUTOR_EXITED`.
     async fn finish_failed(&self, l: &Launch, status: RunStatus, code: Option<i32>, reason: &str) {
-        let (project, agent, run, reason) =
-            (l.project_id, l.agent_id, l.run_id, reason.to_string());
+        let reason = reason.to_string() + &self.work_left(l).await;
+        let (project, agent, run) = (l.project_id, l.agent_id, l.run_id);
         let health_cfg = self.bus.health_config();
         let result = self
             .writer
@@ -1393,11 +1565,46 @@ impl Runtime {
         route: Option<crate::routing::Pending>,
         prompt_override: Option<String>,
     ) -> Result<RunId, AgentOpError> {
+        self.start_successor_with_attachments(
+            agent,
+            from_run,
+            model,
+            reason,
+            change,
+            failure_id,
+            message,
+            route,
+            prompt_override,
+            Vec::new(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_successor_with_attachments(
+        &self,
+        agent: &repo::Agent,
+        from_run: Option<RunId>,
+        model: repo::EligibleModel,
+        reason: &str,
+        change: &'static str,
+        failure_id: Option<ProviderFailureId>,
+        message: Option<&str>,
+        route: Option<crate::routing::Pending>,
+        prompt_override: Option<String>,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<RunId, AgentOpError> {
         let adapter = self
             .adapter(&model.provider_id)
             .ok_or_else(|| AgentOpError(format!("no hay adapter para `{}`", model.provider_id)))?;
         // Que el checkpoint incluya todo lo que llegó hasta ahora.
         self.bus.checkpoints_idle().await;
+        if agent.state == AgentState::Failed
+            && let Some(wt) = agent.worktree_id
+            && let Ok(wt) = self.read_op(|c| repo::get_worktree(c, wt))
+        {
+            crate::plan::reopen_failed(Path::new(&wt.path), agent.task_id);
+        }
         let (prompt, handoff, change_row, separator) = match from_run {
             Some(from) => {
                 let h = self
@@ -1559,6 +1766,7 @@ impl Runtime {
             cli_model: model.cli_model_id,
             prompt,
             resume_session: None,
+            attachments,
         };
         // Si no arranca, `launch` ya dejó al agente `FAILED` con razón y recovery item.
         let (project, agent_id) = (agent.project_id, agent.id);
@@ -1624,6 +1832,80 @@ impl Runtime {
     /// Es una elección exacta del usuario: queda como el modelo pedido del agente.
     pub async fn switch(&self, agent_id: AgentId, model_id: &str) -> Result<RunId, AgentOpError> {
         self.switch_with_message(agent_id, model_id, None).await
+    }
+
+    /// Reanuda a los agentes en `WAITING_PROVIDER` cuando algún proveedor vuelve a servir
+    /// (ADR-0027 §2). Decide la salud: un agotado sigue fuera hasta que pase su reinicio, y si
+    /// vuelve a fallar el agente regresa a la espera con un plazo nuevo. Los que tienen el
+    /// failover apagado siguen esperando al usuario.
+    pub async fn retry_waiting_providers(&self) {
+        let waiting = self
+            .read_op(|c| {
+                let ids: Vec<String> = c
+                    .prepare(
+                        "SELECT id FROM agents
+                         WHERE state = 'WAITING_PROVIDER' AND archived_at IS NULL",
+                    )?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                ids.iter()
+                    .filter_map(|id| id.parse().ok())
+                    .map(|id| repo::get_agent(c, id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap_or_default();
+        for agent in waiting {
+            if agent.failover_policy == FailoverPolicy::None {
+                continue;
+            }
+            let mut choose = crate::routing::Choose {
+                profile: agent
+                    .requested_profile_id
+                    .clone()
+                    .unwrap_or_else(|| self.default_profile()),
+                ..Default::default()
+            };
+            if agent.failover_policy == FailoverPolicy::SameProvider {
+                choose.only_provider = self
+                    .read_op(|c| repo::runs_of(c, agent.id))
+                    .ok()
+                    .and_then(|mut r| r.pop())
+                    .map(|r| r.provider_id);
+            }
+            // Primero lo barato: armar el handoff (git) solo si hay a quién mandarlo.
+            let pick = |choose: &crate::routing::Choose| {
+                self.read_op(|c| self.evaluate(c, choose))
+                    .ok()
+                    .and_then(|d| d.selected.clone().map(|m| (m, d)))
+            };
+            if pick(&choose).is_none() {
+                continue;
+            }
+            choose.needed_context = self.handoff_tokens(agent.id).await;
+            let Some((model, decision)) = pick(&choose) else {
+                continue;
+            };
+            let route = crate::routing::Pending {
+                explanation: decision.explanation.clone(),
+                selected: Some(model.clone()),
+                profile: Some(choose.profile),
+                trigger: symphony_core::RoutingTrigger::Failover,
+                decision,
+            };
+            tracing::info!(agent = %agent.id, %model, "hay proveedor otra vez: el agente se reanuda");
+            if let Err(e) = self.switch_inner(agent.id, &model, None, Some(route)).await {
+                tracing::warn!(agent = %agent.id, error = %e.0, "no se pudo reanudar al agente");
+                continue;
+            }
+            let id = agent.id;
+            let _ = self
+                .writer
+                .write(Box::new(move |t| {
+                    repo::resolve_recovery_items(t, id, "FAILOVER", now_ms())?;
+                    Ok(())
+                }))
+                .await;
+        }
     }
 
     /// Como `switch`, y además entrega `message` al modelo nuevo: el chat cambia de
@@ -1906,8 +2188,21 @@ impl Runtime {
     /// Mensaje del usuario al executor vivo (ADR-0005). Claude lo recibe a media tarea
     /// por stdin; un CLI que solo acepta mensajes entre turnos (Codex) lo rechaza acá.
     pub async fn send_message(&self, agent: AgentId, text: &str) -> Result<(), AgentOpError> {
+        self.send_message_with_attachments(agent, text, Vec::new())
+            .await
+    }
+
+    /// Como [`Self::send_message`], incluyendo adjuntos ya ingresados (P22.A3, ADR-0026 §1).
+    pub async fn send_message_with_attachments(
+        &self,
+        agent: AgentId,
+        text: &str,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<(), AgentOpError> {
         let (adapter, project, run) = self.live_parts(agent)?;
-        let bytes = adapter.encode_user_message(text).ok_or_else(|| {
+        let expanded = crate::attachments::expand(&attachments);
+        let wire = adapter.frame_attachments(text, &expanded);
+        let bytes = adapter.encode_user_message(&wire).ok_or_else(|| {
             AgentOpError(format!(
                 "{} solo recibe mensajes entre turnos",
                 adapter.display_name()
@@ -1917,6 +2212,7 @@ impl Runtime {
             .await
             .ok_or_else(|| AgentOpError("el executor terminó antes de recibir el mensaje".into()))?
             .map_err(AgentOpError)?;
+        let occurred_at = now_ms();
         let ev = BusEvent {
             project_id: project.to_string(),
             agent_id: Some(agent.to_string()),
@@ -1925,9 +2221,126 @@ impl Runtime {
             event: AgentEvent::UserMessage {
                 text: text.to_string(),
             },
-            occurred_at: now_ms(),
+            occurred_at,
         };
-        self.bus.publish(ev).await.map_err(op_err)
+        self.bus.publish(ev).await.map_err(op_err)?;
+        if !attachments.is_empty() {
+            crate::attachments::persist(&self.writer, agent, Some(run), occurred_at, &attachments)
+                .await
+                .map_err(AgentOpError)?;
+        }
+        Ok(())
+    }
+
+    /// Entrega `text` ahora si se puede (por stdin o abriendo otro turno) y, si el agente está
+    /// ocupado y su CLI no escucha a mitad de turno, lo deja en cola. `true` = quedó en cola.
+    pub async fn deliver(
+        &self,
+        agent: AgentId,
+        text: &str,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<bool, AgentOpError> {
+        let live = self.live_parts(agent).ok();
+        let busy = live.is_some()
+            || self.read_op(|c| repo::get_agent(c, agent)).is_ok_and(|a| {
+                matches!(
+                    a.state,
+                    AgentState::Running
+                        | AgentState::Testing
+                        | AgentState::WaitingResource
+                        | AgentState::WaitingProvider
+                )
+            });
+        if !busy {
+            self.continue_session_with_attachments(agent, text, attachments)
+                .await?;
+            return Ok(false);
+        }
+        let listens = live.is_some_and(|(a, _, _)| a.encode_user_message(text).is_some());
+        if listens {
+            self.send_message_with_attachments(agent, text, attachments)
+                .await?;
+            return Ok(false);
+        }
+        if let Ok(mut q) = self.queued.lock() {
+            q.entry(agent)
+                .or_default()
+                .push(crate::runtime::QueuedMessage {
+                    text: text.to_string(),
+                    attachments,
+                });
+        }
+        // El turno pudo terminar justo antes de encolar: nadie más avisaría.
+        Ok(!self.deliver_queued(agent).await)
+    }
+
+    /// ¿Hay algo que se perdería o se detendría si el daemon se apaga? Ante la duda, sí.
+    pub fn has_pending_work(&self) -> bool {
+        let live = self.live.lock().map_or(true, |l| !l.is_empty());
+        let queued = self.queued.lock().map_or(true, |q| !q.is_empty());
+        let waiting = self
+            .read_op(|c| {
+                Ok(c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM agents WHERE archived_at IS NULL AND state IN
+                     ('RUNNING','TESTING','WAITING_PROVIDER','WAITING_RESOURCE','WAITING_DEPENDENCY','PAUSED'))",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })
+            .unwrap_or(true);
+        live || queued || waiting
+    }
+
+    /// Los textos en cola de un agente, para mostrarlos.
+    pub fn queued_texts(&self, agent: AgentId) -> Vec<String> {
+        self.queued
+            .lock()
+            .ok()
+            .and_then(|q| {
+                q.get(&agent)
+                    .map(|v| v.iter().map(|m| m.text.clone()).collect())
+            })
+            .unwrap_or_default()
+    }
+
+    /// Si el agente ya puede recibir mensajes, le manda en un solo turno todo lo que tenía en
+    /// cola. `true` si abrió ese turno.
+    pub async fn deliver_queued(&self, agent: AgentId) -> bool {
+        let ready = !self.is_live(agent)
+            && self
+                .read_op(|c| repo::get_agent(c, agent))
+                .is_ok_and(|a| matches!(a.state, AgentState::Ready | AgentState::Completed));
+        if !ready {
+            return false;
+        }
+        let Some(mut messages) = self.queued.lock().ok().and_then(|mut q| q.remove(&agent)) else {
+            return false;
+        };
+        let text = messages
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let attachments = messages
+            .iter_mut()
+            .flat_map(|m| std::mem::take(&mut m.attachments))
+            .collect();
+        match self
+            .continue_session_with_attachments(agent, &text, attachments)
+            .await
+        {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(%agent, error = %e.0, "no se pudo entregar el mensaje en cola");
+                // Nada se pierde en silencio: vuelve a la cola, donde se sigue viendo.
+                if let Ok(mut q) = self.queued.lock() {
+                    let late = q.remove(&agent).unwrap_or_default();
+                    messages.extend(late);
+                    q.insert(agent, messages);
+                }
+                false
+            }
+        }
     }
 
     /// Política por umbral (P07.5.S6, apagada por defecto): si el último turno del chat
@@ -1992,6 +2405,17 @@ impl Runtime {
         agent_id: AgentId,
         text: &str,
     ) -> Result<RunId, AgentOpError> {
+        self.continue_session_with_attachments(agent_id, text, Vec::new())
+            .await
+    }
+
+    /// Como [`Self::continue_session`], con adjuntos ya ingresados (P22.A3, ADR-0026 §1).
+    pub async fn continue_session_with_attachments(
+        &self,
+        agent_id: AgentId,
+        text: &str,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<RunId, AgentOpError> {
         if self.is_live(agent_id) {
             return Err(AgentOpError(
                 "el agente está trabajando: su executor recibe el mensaje directamente".into(),
@@ -2017,6 +2441,16 @@ impl Runtime {
                 agent.state.as_str()
             )));
         }
+        // Sin sesión que reanudar (un turno interrumpido antes de que el CLI la diera): el
+        // mensaje abre un run nuevo con el mismo modelo y el handoff de lo hecho.
+        if last.is_none()
+            && attachments.is_empty()
+            && let Some(run) = self.read_op(|c| repo::runs_of(c, agent_id))?.pop()
+        {
+            return self
+                .switch_with_message(agent_id, &run.model_id, Some(text))
+                .await;
+        }
         let (last, session) = last
             .and_then(|r| {
                 let session = r.cli_session_id.clone()?;
@@ -2034,7 +2468,7 @@ impl Runtime {
                 last.model_id
             );
             return self
-                .start_successor(
+                .start_successor_with_attachments(
                     &agent,
                     Some(last.id),
                     next,
@@ -2044,6 +2478,7 @@ impl Runtime {
                     Some(text),
                     route,
                     None,
+                    attachments,
                 )
                 .await;
         }
@@ -2102,6 +2537,7 @@ impl Runtime {
             cli_model: model.cli_model_id,
             prompt: text.to_string(),
             resume_session: Some(session),
+            attachments,
         };
         // Si no arranca, `launch` ya dejó al agente `FAILED` con razón y recovery item.
         self.launch(launch).await.map_err(AgentOpError)?;
@@ -2318,6 +2754,70 @@ impl Runtime {
         Ok(())
     }
 
+    /// Corta el turno en curso sin terminar al agente: queda `READY`, con su worktree y su
+    /// sesión, a la espera del siguiente mensaje (P23.B2; antes `Esc` no podía hacerlo porque
+    /// `stop` lo deja en `CANCELLED`).
+    pub async fn interrupt(&self, agent_id: AgentId) -> Result<(), AgentOpError> {
+        let (_, project, run) = self.live_parts(agent_id)?;
+        // Lo que llevaba escrito ya se leyó en pantalla: queda en la conversación, no desaparece.
+        let partial = self.bus.partial(&agent_id.to_string());
+        if !partial.trim().is_empty() {
+            let _ = self
+                .bus
+                .publish(BusEvent {
+                    project_id: project.to_string(),
+                    agent_id: Some(agent_id.to_string()),
+                    run_id: Some(run.to_string()),
+                    source: EventSource::JsonStream,
+                    event: AgentEvent::AssistantText {
+                        text: format!("{}… (interrumpido)", partial.trim_end()),
+                    },
+                    occurred_at: now_ms(),
+                })
+                .await;
+        }
+        self.control(agent_id, |done| Control::Stop {
+            status: RunStatus::Killed,
+            end: RunEndReason::UserStop,
+            done,
+        })
+        .await;
+        self.writer
+            .write(Box::new(move |t| {
+                let now = now_ms();
+                if let Ok(Some(run)) = repo::current_run(t, agent_id) {
+                    let _ = repo::close_run(
+                        t,
+                        run.id,
+                        RunStatus::Killed,
+                        RunEndReason::UserStop,
+                        None,
+                        now,
+                    );
+                }
+                let agent = repo::get_agent(t, agent_id)?;
+                if matches!(
+                    agent.state,
+                    AgentState::Running | AgentState::WaitingResource | AgentState::Paused
+                ) {
+                    // WAITING_RESOURCE y PAUSED solo vuelven a READY pasando por RUNNING.
+                    if agent.state != AgentState::Running {
+                        repo::set_agent_state(t, agent_id, AgentState::Running, None, now)?;
+                    }
+                    repo::set_agent_state(
+                        t,
+                        agent_id,
+                        AgentState::Ready,
+                        Some("turno interrumpido"),
+                        now,
+                    )?;
+                }
+                Ok(())
+            }))
+            .await
+            .map_err(op_err)
+    }
+
     /// Alias de `stop`: no hay una parada más fuerte (`stop` ya mata el árbol completo) (FLOW §7).
     pub async fn kill(&self, agent_id: AgentId) -> Result<(), AgentOpError> {
         self.stop(agent_id).await
@@ -2425,6 +2925,7 @@ impl Runtime {
                 "priority": agent.priority,
                 "is_live": is_live,
                 "awaits_compact": self.awaits_compact(agent_id),
+                "queued": self.queued_texts(agent_id),
             },
             "task": {
                 "id": task.id.to_string(),

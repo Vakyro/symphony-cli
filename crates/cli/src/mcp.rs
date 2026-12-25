@@ -13,7 +13,7 @@ use rmcp::{ErrorData, ServiceExt, schemars, tool, tool_handler, tool_router, tra
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{client, harness};
+use crate::{client, harness, heavy};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SearchArgs {
@@ -279,14 +279,27 @@ impl Broker {
         description = "Run a shell command and return its exit code, stdout and stderr. Commands that exceed the time limit are killed."
     )]
     async fn shell(&self, Parameters(a): Parameters<ShellArgs>) -> Result<String, ErrorData> {
-        harness::shell(
+        // Pide turno si el comando es pesado; sin agente, corre directo.
+        let turn = match &self.agent {
+            Some(agent) => heavy::begin(&self.home, agent, &a.command).await,
+            None => heavy::Turn::Free,
+        };
+        let op = match turn {
+            heavy::Turn::Denied(why) => return Err(fail(why)),
+            heavy::Turn::Held(op) => Some(op),
+            heavy::Turn::Free => None,
+        };
+        let out = harness::shell(
             &self.root,
             &a.command,
             a.cwd.as_deref(),
             a.timeout_secs.map(std::time::Duration::from_secs),
         )
-        .await
-        .map_err(fail)
+        .await;
+        if let Some(op) = op {
+            heavy::end(&self.home, &op).await;
+        }
+        out.map_err(fail)
     }
 }
 

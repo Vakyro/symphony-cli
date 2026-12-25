@@ -6,6 +6,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
+pub mod attachments;
 pub mod context;
 pub mod deps;
 pub mod health;
@@ -35,6 +36,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("../../../migrations/007_suggestions.sql")).foreign_key_check(),
     M::up(include_str!("../../../migrations/008_work_kinds.sql")).foreign_key_check(),
     M::up(include_str!("../../../migrations/009_p19_profiles.sql")).foreign_key_check(),
+    M::up(include_str!("../../../migrations/010_attachments.sql")).foreign_key_check(),
 ];
 
 pub const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);

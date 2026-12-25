@@ -16,10 +16,10 @@ use serde_json::Value;
 use symphony_adapter_common::hooks::parse_standard_hook;
 use symphony_adapter_common::{
     AdapterError, AgentEvent, AuthStatus, Detection, HookCommand, ModelInfo, ProcessSpec,
-    ProviderAdapter, ProviderError, QuotaSnapshot, ResumeRequest, SpawnRequest, has_token,
-    parse_retry_after_ms,
+    ProviderAdapter, ProviderError, QuotaSnapshot, ResumeRequest, SpawnRequest,
+    attachments_as_text, has_token, parse_retry_after_ms,
 };
-use symphony_core::FailureType;
+use symphony_core::{Attachment, AttachmentKind, FailureType};
 
 /// Eventos de hook de Codex que Symphony escucha.
 const HOOK_EVENTS: [&str; 6] = [
@@ -186,8 +186,16 @@ impl CodexAdapter {
     }
 
     /// Flags comunes a `exec` y `exec resume`.
-    fn common_flags(&self, spec: ProcessSpec, req: &SpawnRequest) -> ProcessSpec {
-        let mut spec = spec
+    fn common_flags(&self, mut spec: ProcessSpec, req: &SpawnRequest) -> ProcessSpec {
+        // Imágenes nativas con `-i` antes de `--json`/`-m` (ADR-0026): en `codex exec`,
+        // `-i/--image <FILE>...` es variádico y `--json` cierra la lista antes de los
+        // posicionales (`<session_id>` y `-`).
+        for a in &req.attachments {
+            if a.kind == AttachmentKind::Image {
+                spec = spec.arg("-i").arg(&a.path);
+            }
+        }
+        spec = spec
             .args(["--json", "-m", &req.model])
             .cwd(&req.worktree)
             .with_stdin();
@@ -320,6 +328,17 @@ impl ProviderAdapter for CodexAdapter {
             .arg("-c")
             .arg(format!("sandbox_mode=\"{}\"", self.sandbox))
             .cwd(worktree))
+    }
+
+    /// Las imágenes se pasan de forma nativa con `-i` en `spawn_spec`/`resume_spec`;
+    /// aquí solo quedan documentos y otros adjuntos (ADR-0026 §1).
+    fn frame_attachments(&self, prompt: &str, attachments: &[Attachment]) -> String {
+        let non_images: Vec<Attachment> = attachments
+            .iter()
+            .filter(|a| a.kind != AttachmentKind::Image)
+            .cloned()
+            .collect();
+        attachments_as_text(prompt, &non_images)
     }
 
     fn encode_prompt(&self, prompt: &str) -> Vec<u8> {

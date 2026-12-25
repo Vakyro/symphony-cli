@@ -4,16 +4,17 @@ use std::cell::RefCell;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Tabs, Wrap};
 use serde_json::Value;
 
 use crate::app::{
     AgentView, App, Exec, FAILOVER, Notice, PERFORMANCE, PRIORITY, PickFor, Screen, Selection, Tab,
     ago, state_phrase,
 };
+use crate::markdown::{spans, wrap_cells};
 use crate::mascot;
 use crate::theme::Theme;
 
@@ -125,6 +126,7 @@ pub fn render(app: &App, f: &mut Frame) {
         Screen::ConflictReview => "· Conflictos",
         Screen::ReviewResult => "· Revisión",
         Screen::Help => "· Atajos",
+        Screen::Preview => "· Vista previa",
     };
     f.render_widget(
         Paragraph::new(Line::from(vec![
@@ -165,6 +167,7 @@ pub fn render(app: &App, f: &mut Frame) {
         Screen::ConflictReview => conflict_review(app, f, body),
         Screen::ReviewResult => review_result(app, f, body),
         Screen::Help => help(app, f, body),
+        Screen::Preview => preview(app, f, body),
     }
 
     status_line(app, f, status_bar);
@@ -183,9 +186,10 @@ fn hints(app: &App) -> &'static str {
             "↑↓ elegir · r reintentar · d activar/desactivar · Enter continuar"
         }
         Screen::Providers => "↑↓ elegir · r volver a detectar · d activar/desactivar · Esc volver",
-        Screen::Chat => {
-            "Enter enviar · / comandos · @ archivos · Tab modelo · ^↑↓ ^O agentes · ^Y copiar · ^G a main · F2 ratón · ^C salir"
+        Screen::Chat if app.chat.as_ref().is_some_and(AgentView::busy) => {
+            "Esc interrumpe · / comandos · ^O abre un agente · F1 ayuda"
         }
+        Screen::Chat => "Enter enviar · Tab modelo · / comandos · @ archivos · F1 ayuda",
         Screen::NewAgent => "↑↓ campo · ←→ opción · Enter siguiente/crear · Esc cancelar",
         Screen::ModelPicker => "↑↓ elegir · Enter usar · Esc volver",
         Screen::ExplainRoute => "Esc volver al agente",
@@ -229,6 +233,7 @@ fn hints(app: &App) -> &'static str {
         }
         Screen::ReviewResult => "w pedir revisión · r releer · Esc volver",
         Screen::Help => "Esc cerrar",
+        Screen::Preview => "↑↓ PgUp/PgDn desplazar · o abrir con el sistema · Esc volver",
     }
 }
 
@@ -302,8 +307,7 @@ fn status_line(app: &App, f: &mut Frame, area: Rect) {
             .find(|p| p["id"].as_str() == Some(&provider))
     {
         let h = &p["health"];
-        if let Some(rem) = h["remaining"].as_f64() {
-            let pct = (rem * 100.0).round() as i64;
+        if let Some(pct) = app.quota_left(&provider) {
             let mut text = format!("{pct} %");
             // «reinicia en …» solo cuando la barra va ancha: en 80 columnas se come el resto.
             if area.width >= 100
@@ -340,6 +344,8 @@ fn status_line(app: &App, f: &mut Frame, area: Rect) {
         .unwrap_or("—")
         .to_string();
 
+    let ram = app.system.as_ref().and_then(|s| s["ram_pct"].as_f64());
+
     let mut fields = vec![
         StatusField {
             id: "modelo",
@@ -365,23 +371,20 @@ fn status_line(app: &App, f: &mut Frame, area: Rect) {
             value: branch,
             color: theme.muted,
         },
-        StatusField {
-            id: "tokens",
-            label: Some("tokens"),
-            value: "—".to_string(),
-            color: theme.muted,
-        },
-        StatusField {
-            id: "modo",
-            label: Some("modo"),
-            value: "—".to_string(),
-            color: theme.muted,
-        },
     ];
+
+    if let Some(ram) = ram {
+        fields.push(StatusField {
+            id: "ram",
+            label: Some("RAM"),
+            value: format!("{ram:.0} %"),
+            color: if ram >= 85.0 { theme.warn } else { theme.muted },
+        });
+    }
 
     // Responsivo por ancho: umbrales fijos.
     if area.width < 110 {
-        fields.retain(|f| f.id != "modo" && f.id != "tokens" && f.id != "carpeta");
+        fields.retain(|f| f.id != "carpeta");
     }
     if area.width < 80 {
         fields.retain(|f| f.id != "rama");
@@ -395,7 +398,7 @@ fn status_line(app: &App, f: &mut Frame, area: Rect) {
     };
 
     // Caída de campos de derecha a izquierda por prioridad.
-    let drop_priority = ["modo", "tokens", "carpeta", "rama"];
+    let drop_priority = ["carpeta", "rama", "ram"];
     while total_width(&fields) > usize::from(area.width) && fields.len() > 2 {
         let mut idx = None;
         for pid in &drop_priority {
@@ -760,6 +763,20 @@ fn provider_detail(app: &App, p: &Value, lines: &mut Vec<Line<'static>>) {
         h["certainty"].as_str().unwrap_or("UNKNOWN"),
         h["reserve"].as_f64().unwrap_or(0.2) * 100.0
     )));
+    // Cuota real por ventana (P22.A4), consultada al abrir esta vista.
+    for w in p["quota"]["windows"].as_array().into_iter().flatten() {
+        let Some(left) = w["remaining_pct"].as_f64() else {
+            continue;
+        };
+        let reset = w["resets_at_local"]
+            .as_str()
+            .map_or_else(String::new, |r| format!(" · se reinicia {r}"));
+        lines.push(Line::raw(format!(
+            "  {} {}: queda {left:.0} %{reset}",
+            w["group"].as_str().unwrap_or(""),
+            w["label"].as_str().unwrap_or("")
+        )));
+    }
     let names: Vec<String> = p["model_names"]
         .as_array()
         .map(|a| a.iter().map(text).collect())
@@ -1000,52 +1017,26 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// Envuelve los fragmentos conservando el color incluso al cortar una palabra.
-fn marked_lines(content: &str, width: usize) -> Vec<Vec<Span<'static>>> {
+/// Mensajes con marcadores de color del ADR-0023: conservan el color al envolverse.
+fn marked_lines(content: &str, width: usize) -> Vec<Line<'static>> {
     let theme = current_theme();
-    let chars: Vec<_> = crate::markers::parse(content)
-        .into_iter()
-        .flat_map(|(text, role)| {
-            let color = role.and_then(|r| theme.color(r));
-            text.chars().map(move |c| (c, color))
-        })
-        .collect();
-    let width = width.max(1);
-    let mut out = Vec::new();
-    for src in chars.split(|(c, _)| *c == '\n') {
-        let mut line = Vec::new();
-        for word in src.split(|(c, _)| *c == ' ') {
-            let mut word = word;
-            while word.len() > width {
-                if !line.is_empty() {
-                    out.push(std::mem::take(&mut line));
-                }
-                out.push(word[..width].to_vec());
-                word = &word[width..];
+    let mut lines: Vec<Vec<(char, Style)>> = vec![Vec::new()];
+    for (text, role) in crate::markers::parse(content) {
+        let style = theme_fg(role.and_then(|r| theme.color(r)));
+        for c in text.chars() {
+            match c {
+                '\n' => lines.push(Vec::new()),
+                c => lines
+                    .last_mut()
+                    .into_iter()
+                    .for_each(|l| l.push((c, style))),
             }
-            if !line.is_empty() && line.len() + 1 + word.len() > width {
-                out.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push((' ', word.first().and_then(|(_, color)| *color)));
-            }
-            line.extend_from_slice(word);
         }
-        out.push(line);
     }
-    out.into_iter()
-        .map(|line| {
-            let mut spans: Vec<Span<'static>> = Vec::new();
-            for (c, color) in line {
-                let style = theme_fg(color);
-                if let Some(last) = spans.last_mut().filter(|s| s.style == style) {
-                    last.content.to_mut().push(c);
-                } else {
-                    spans.push(Span::styled(c.to_string(), style));
-                }
-            }
-            spans
-        })
+    lines
+        .iter()
+        .flat_map(|l| wrap_cells(l, width, 0))
+        .map(|l| Line::from(spans(l)))
         .collect()
 }
 
@@ -1053,42 +1044,48 @@ fn marked_lines(content: &str, width: usize) -> Vec<Vec<Span<'static>>> {
 // ponytail: se reconoce por su frase inicial (crates/context/src/handoff.rs); si cambia, hay que
 // actualizarla acá o el chat mostraría el handoff entero.
 // Sin «de código»: los handoffs viejos lo decían y los nuevos no (ADR-0020).
-const HANDOFF_PROMPT: &str = "Retomas una tarea";
+pub(crate) const HANDOFF_PROMPT: &str = "Retomas una tarea";
 
-/// Líneas de un mensaje (vacío si no se muestra).
+/// Líneas de un mensaje (vacío si no se muestra). Lo tuyo lleva «› » y va resaltado; la
+/// respuesta se lee como Markdown, con una sangría de dos.
 fn message_lines(m: &Value, width: usize) -> Vec<Line<'static>> {
     let content = m["content"].as_str().unwrap_or("");
+    let theme = current_theme();
     let mut lines = Vec::new();
     match m["role"].as_str().unwrap_or("") {
         "EXECUTOR_CHANGE" => {
             for l in wrap(content, width) {
-                lines.push(Line::from(colored(l, current_theme().accent)));
+                lines.push(Line::from(colored(l, theme.accent)));
             }
         }
         "USER" if content.starts_with(HANDOFF_PROMPT) => return lines,
+        "USER" => {
+            for (i, l) in wrap(content, width.saturating_sub(2))
+                .into_iter()
+                .enumerate()
+            {
+                let mark = if i == 0 { "› " } else { "  " };
+                lines.push(Line::from(vec![
+                    colored(mark, theme.brand).add_modifier(Modifier::BOLD),
+                    bold(l),
+                ]));
+            }
+        }
         role => {
-            let (who, color) = match role {
-                "USER" => ("tú", current_theme().brand),
-                "ASSISTANT" => ("agente", current_theme().ok),
-                _ => ("sistema", current_theme().muted),
-            };
-            let body_width = width.saturating_sub(9);
-            let body = if role == "ASSISTANT" && content.contains("[[symphony:") {
-                marked_lines(content, body_width)
-            } else {
-                wrap(content, body_width)
+            let room = width.saturating_sub(2);
+            let body = if role != "ASSISTANT" {
+                wrap(content, room)
                     .into_iter()
-                    .map(|l| vec![Span::raw(l)])
+                    .map(|l| Line::from(dim(l)))
                     .collect()
+            } else if content.contains("[[symphony:") {
+                marked_lines(content, room)
+            } else {
+                crate::markdown::render(content, room, &theme)
             };
-            for (i, mut spans) in body.into_iter().enumerate() {
-                let prefix = if i == 0 {
-                    format!("{who:>7} │ ")
-                } else {
-                    "        │ ".into()
-                };
-                spans.insert(0, colored(prefix, color));
-                lines.push(Line::from(spans));
+            for mut line in body {
+                line.spans.insert(0, Span::raw("  "));
+                lines.push(line);
             }
         }
     }
@@ -1104,11 +1101,13 @@ fn tool_line(t: &Value, width: usize) -> Line<'static> {
         _ => ("…", current_theme().warn),
     };
     let cmd = t["command"].as_str().unwrap_or("").replace('\n', " ");
+    // `mcp__symphony-context__read` es la herramienta `read` del harness.
     let tool = t["tool"].as_str().unwrap_or("?");
-    let room = width.saturating_sub(tool.chars().count() + 12);
+    let tool = tool.rsplit("__").next().unwrap_or(tool);
+    let room = width.saturating_sub(tool.chars().count() + 6);
     let cmd: String = cmd.chars().take(room).collect();
     Line::from(vec![
-        dim("        ⚙ "),
+        dim("  "),
         colored(format!("{mark} "), color),
         dim(format!("{tool} {cmd}")),
     ])
@@ -1224,9 +1223,13 @@ fn orchester_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     out
 }
 
+/// Filas de texto que puede llegar a ocupar el cuadro de mensaje antes de desplazarse.
+const INPUT_ROWS: usize = 8;
+
 fn chat(app: &App, f: &mut Frame, area: Rect) {
-    // Barra lateral con los agentes vivos si hay ancho (o si hay alguno trabajando).
-    let area = if area.width >= 90 || (area.width >= 60 && !app.live_agents().is_empty()) {
+    // La barra lateral solo aparece cuando tiene algo que decir: agentes vivos o recuperación.
+    let has_side = !app.live_agents().is_empty() || !app.recovery.is_empty();
+    let area = if has_side && area.width >= 60 {
         let [side, main] =
             Layout::horizontal([Constraint::Length(28), Constraint::Min(30)]).areas(area);
         agents_sidebar(app, f, side);
@@ -1235,58 +1238,55 @@ fn chat(app: &App, f: &mut Frame, area: Rect) {
         area
     };
     let view = app.chat.as_ref();
-    let state = view.map_or("", |v| v.state()).to_string();
-    let reason = view
-        .and_then(|v| v.inspect["agent"]["state_reason"].as_str())
-        .map_or_else(|| state_phrase(&state).to_string(), str::to_string);
-    let current = view.and_then(|v| v.model());
-    let mut model = vec![
-        dim("Modelo:  "),
-        Span::raw(current.unwrap_or("").to_string()),
-    ];
-    if current.is_none() && app.chat_model.is_none() {
-        model.push(Span::raw("—"));
+    let theme = current_theme();
+
+    // Lo escrito, ya envuelto, con el cursor en su sitio.
+    let at = app.cursor();
+    let typed = format!("{}▏{}", &app.chat_input[..at], &app.chat_input[at..]);
+    let input_w = usize::from(area.width.saturating_sub(4)).max(1);
+    let wrapped = wrap(&typed, input_w);
+    let rows = wrapped
+        .len()
+        .clamp(1, INPUT_ROWS)
+        .min(usize::from(area.height / 2).max(1));
+    let cursor_row = wrapped.iter().position(|l| l.contains('▏')).unwrap_or(0);
+    let first = (cursor_row + 1).saturating_sub(rows);
+
+    // Encabezado: estado del turno y, si cambiaste de modelo, a cuál irá el próximo mensaje.
+    let mut head = Vec::new();
+    if let Some(v) = view {
+        let state = v.state().to_string();
+        let reason = v.inspect["agent"]["state_reason"]
+            .as_str()
+            .map_or_else(|| state_phrase(&state).to_string(), str::to_string);
+        head.push(colored(state.clone(), state_color(&state)).add_modifier(Modifier::BOLD));
+        head.push(dim(format!("  {reason}")));
+    } else {
+        head.push(dim("conversación nueva"));
     }
-    match (&app.chat_model, current) {
-        (Some(next), Some(cur)) if next != cur => {
-            model.push(dim("  →  "));
-            model.push(colored(next.clone(), current_theme().brand).add_modifier(Modifier::BOLD));
-            model.push(dim("  (cambia al enviar)"));
-        }
-        (Some(next), None) => {
-            model.push(colored(next.clone(), current_theme().brand).add_modifier(Modifier::BOLD));
-            model.push(dim("  (primer mensaje)"));
-        }
-        _ => {}
+    if let (Some(next), Some(cur)) = (&app.chat_model, view.and_then(AgentView::model))
+        && next != cur
+    {
+        head.push(dim(format!("   {cur} → ")));
+        head.push(colored(next.clone(), theme.brand).add_modifier(Modifier::BOLD));
+        head.push(dim(" al enviar"));
     }
-    model.push(dim("   Rama: symphony/chat"));
+    let mut head = vec![Line::from(head)];
     // P17.S4: la mascota (mini piano) solo en el chat principal y solo mientras trabaja.
-    let mascot_on = app.ui_animations && view.is_some_and(|v| v.state() == "RUNNING");
-    let mut head = vec![
-        if view.is_some() {
-            Line::from(vec![
-                bold("CHAT  "),
-                colored(state.clone(), state_color(&state)).add_modifier(Modifier::BOLD),
-                dim(format!("  {reason}")),
-            ])
-        } else {
-            Line::from(vec![bold("CHAT  "), dim("todavía no empezó")])
-        },
-        Line::from(model),
-    ];
-    if mascot_on {
-        head.extend(mascot::piano_lines(app.tick_count(), &current_theme()));
+    if app.ui_animations && view.is_some_and(|v| v.state() == "RUNNING") && area.height >= 16 {
+        head.extend(mascot::piano_lines(app.tick_count(), &theme));
     }
     let [top, body, input] = Layout::vertical([
-        Constraint::Length(if mascot_on { 7 } else { 4 }),
+        Constraint::Length(u16::try_from(head.len()).unwrap_or(1)),
         Constraint::Min(3),
-        Constraint::Length(4),
+        Constraint::Length(u16::try_from(rows + 2).unwrap_or(3)),
     ])
     .areas(area);
-    f.render_widget(Paragraph::new(head).block(boxed("Chat")), top);
+    f.render_widget(Paragraph::new(head), top.inner(Margin::new(1, 0)));
 
-    let inner_w = usize::from(body.width.saturating_sub(2));
-    let inner_h = usize::from(body.height.saturating_sub(2));
+    let pane = body.inner(Margin::new(1, 0));
+    let inner_w = usize::from(pane.width);
+    let inner_h = usize::from(pane.height.saturating_sub(1));
     let mut lines = view.map_or_else(Vec::new, |v| chat_lines(&v.messages, &v.activity, inner_w));
     lines.extend(suggestion_lines(
         view.and_then(AgentView::suggestion),
@@ -1294,7 +1294,7 @@ fn chat(app: &App, f: &mut Frame, area: Rect) {
         inner_w,
     ));
     lines.extend(orchester_lines(app, inner_w));
-    if let Some(v) = view.filter(|v| v.state() == "RUNNING") {
+    if let Some(v) = view.filter(|v| v.busy()) {
         // Con texto parcial, el texto mismo es la señal de trabajo.
         if v.partial.is_empty() {
             lines.push(working_line(app, v));
@@ -1302,53 +1302,74 @@ fn chat(app: &App, f: &mut Frame, area: Rect) {
             lines.extend(partial_lines(&v.partial, inner_w));
         }
     }
+    for q in view
+        .and_then(|v| v.inspect["agent"]["queued"].as_array())
+        .into_iter()
+        .flatten()
+    {
+        for l in wrap(&format!("en cola › {}", text(q)), inner_w) {
+            lines.push(Line::from(dim(l)));
+        }
+    }
     if lines.is_empty() {
-        lines.push(Line::from(dim("Escribe tu primer mensaje para empezar.")));
-        lines.push(Line::from(dim(
-            "Symphony trabaja en la rama symphony/chat de este proyecto y guarda un commit por turno.",
-        )));
-        lines.push(Line::from(dim(
-            "Con Tab eliges el modelo de cada mensaje: cambiar a mitad conserva la conversación.",
-        )));
+        lines.push(Line::raw(""));
+        lines.push(Line::from(bold("¿Qué hacemos?")));
+        lines.push(Line::raw(""));
+        for (key, what) in [
+            ("Tab", "elegir modelo"),
+            ("/", "comandos: /spawn lanza un agente"),
+            ("@", "citar un archivo"),
+            ("Alt+Enter", "nueva línea"),
+            ("F1", "todos los atajos"),
+        ] {
+            lines.push(Line::from(vec![
+                colored(format!("  {key:<11}"), theme.brand),
+                dim(what),
+            ]));
+        }
+        lines.push(Line::raw(""));
+        for l in wrap(
+            "Los cambios quedan en la rama symphony/chat, con un commit por turno.",
+            inner_w,
+        ) {
+            lines.push(Line::from(dim(l)));
+        }
     }
     let max = lines.len().saturating_sub(inner_h);
     app.chat_max.set(u16::try_from(max).unwrap_or(u16::MAX));
     let scroll = usize::from(app.chat_scroll).min(max);
     let offset = max - scroll;
-    let position = if max == 0 {
+    let position = if scroll == 0 {
         String::new()
-    } else if scroll == 0 {
-        " final ".to_string()
     } else {
-        format!(
-            " ↑ {scroll} líneas antes del final · {}-{} de {} ",
-            offset + 1,
-            (offset + inner_h).min(lines.len()),
-            lines.len()
-        )
+        format!(" ↑ {scroll} líneas antes del final ")
     };
     f.render_widget(
         Paragraph::new(lines)
-            .block(boxed("Conversación").title_bottom(Line::from(dim(position)).right_aligned()))
+            .block(
+                Block::default()
+                    .borders(Borders::BOTTOM)
+                    .border_style(theme_fg(theme.border))
+                    .title_bottom(Line::from(dim(position)).right_aligned()),
+            )
             .scroll((u16::try_from(offset).unwrap_or(u16::MAX), 0)),
-        body,
+        pane,
     );
 
-    // Lo escrito se muestra por su cola: las últimas líneas ya ajustadas, así lo que se está
-    // tecleando siempre se ve.
-    let rows = usize::from(input.height.saturating_sub(2)).max(1);
-    let wrapped = wrap(
-        &format!("{}▏", app.chat_input),
-        usize::from(input.width.saturating_sub(2)),
-    );
-    let shown = wrapped[wrapped.len().saturating_sub(rows)..].join(
-        "
-",
-    );
-    let mut title = match &app.chat_model {
-        Some(m) => format!("Mensaje · para {m} (Tab cambia)"),
-        None => "Mensaje".to_string(),
+    let shown = wrapped[first..(first + rows).min(wrapped.len())].join("\n");
+    let mut title = if view.is_some_and(AgentView::busy) {
+        "Mensaje · Esc interrumpe".to_string()
+    } else {
+        "Mensaje".to_string()
     };
+    if !app.attachments.is_empty() {
+        let names: Vec<_> = app
+            .attachments
+            .iter()
+            .map(|a| a.rsplit(['/', '\\']).next().unwrap_or(a))
+            .collect();
+        title = format!("Mensaje · con {}", names.join(", "));
+    }
     // Prefijo de skill del otro proveedor: no se reconocería; se avisa en vez de fallar callado.
     if let (Some(prefix), Some(first)) = (app.skill_prefix(), app.chat_input.chars().next()) {
         let other = if prefix == '/' { '$' } else { '/' };
@@ -1356,7 +1377,10 @@ fn chat(app: &App, f: &mut Frame, area: Rect) {
             title = format!("Con este modelo las skills empiezan con {prefix}");
         }
     }
-    f.render_widget(Paragraph::new(shown).block(boxed(&title)), input);
+    f.render_widget(
+        Paragraph::new(shown).block(boxed(&title).padding(Padding::horizontal(1))),
+        input,
+    );
     skill_popup(app, f, body);
 }
 
@@ -1434,11 +1458,31 @@ fn agents_sidebar(app: &App, f: &mut Frame, area: Rect) {
             "    {}",
             truncate(&text(&a["task_title"]), width.saturating_sub(4))
         ))));
-        if state == "FAILED" {
-            lines.push(Line::from(colored(
-                "    falló: /agente para ver",
-                state_color(&state),
-            )));
+        let (ram, tokens) = (
+            a["ram_mb"].as_i64().unwrap_or(0),
+            a["tokens"].as_i64().unwrap_or(0),
+        );
+        let mut load = Vec::new();
+        if ram > 0 {
+            load.push(format!("{ram} MB"));
+        }
+        if tokens > 0 {
+            load.push(format!("{} tokens", tokens_text(tokens)));
+        }
+        if !load.is_empty() {
+            lines.push(Line::from(dim(format!("    {}", load.join(" · ")))));
+        }
+        let note = match state.as_str() {
+            "FAILED" if text(&a["state_reason"]).contains("trabajo guardado") => {
+                "    se detuvo; dejó trabajo"
+            }
+            "FAILED" => "    falló: ^O para ver",
+            "WAITING_RESOURCE" => "    espera recursos",
+            "WAITING_PROVIDER" => "    espera proveedor",
+            _ => "",
+        };
+        if !note.is_empty() {
+            lines.push(Line::from(colored(note, state_color(&state))));
         }
     }
     let mut foot = Vec::new();
@@ -1447,11 +1491,6 @@ fn agents_sidebar(app: &App, f: &mut Frame, area: Rect) {
             format!("⚠ {} por recuperar (/recovery)", app.recovery.len()),
             current_theme().warn,
         )));
-    }
-    if let Some(sys) = &app.system
-        && let Some(ram) = sys["ram_pct"].as_f64()
-    {
-        foot.push(Line::from(dim(format!("RAM {ram:.0}%"))));
     }
     let foot_h = u16::try_from(foot.len()).unwrap_or(0);
     let [top, bottom] =
@@ -3040,6 +3079,27 @@ fn review_result(app: &App, f: &mut Frame, area: Rect) {
     );
 }
 
+// --- Vista previa ------------------------------------------------------------
+
+fn preview(app: &App, f: &mut Frame, area: Rect) {
+    let Some(p) = &app.preview else {
+        paragraph(f, area, "Leyendo…", Vec::new());
+        return;
+    };
+    let block = boxed(&p.path.display().to_string());
+    let inner = block.inner(area);
+    let lines = p.lines(inner.width, inner.height, &current_theme());
+    let max = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_sub(inner.height);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .scroll((app.preview_scroll.min(max), 0)),
+        area,
+    );
+}
+
 // --- Help --------------------------------------------------------------------
 
 fn help(app: &App, f: &mut Frame, area: Rect) {
@@ -3056,53 +3116,55 @@ fn help(app: &App, f: &mut Frame, area: Rect) {
         }
     }
     lines.push(Line::raw(""));
-    lines.push(section("ATAJOS"));
-    for (k, v) in [
+    let groups: [(&str, &[(&str, &str)]); 3] = [
         (
-            "?",
-            "abre esta ayuda (en cualquier pantalla salvo el agente)",
+            "CHAT",
+            &[
+                ("Enter", "enviar"),
+                ("Alt+Enter ^J", "nueva línea"),
+                ("Esc", "borrar lo escrito; vacío, interrumpir el turno"),
+                ("↑ ↓", "tus mensajes anteriores"),
+                ("PgUp PgDn", "desplazar la conversación (también la rueda)"),
+                ("^← ^→ ^W ^U", "moverse y borrar por palabra o línea"),
+                ("Tab", "buscar modelo"),
+                ("/ @", "comandos y archivos"),
+                ("/ver", "ver una imagen o un documento"),
+                (
+                    "/adjuntar",
+                    "mandar un archivo (o arrástralo a la terminal)",
+                ),
+                ("^↑ ^↓ ^O", "elegir y abrir un agente"),
+                ("^Y ^E", "copiar la respuesta · exportar"),
+                ("^R ^G", "revisar · integrar a main"),
+                ("F2", "soltar el ratón para seleccionar"),
+                ("^C ^C", "salir"),
+            ],
         ),
-        ("Esc / q", "volver o salir"),
-        ("j/k o ↑/↓", "mover la selección"),
-        ("Enter", "abrir / confirmar"),
-        (": o /", "barra de comandos"),
-    ] {
-        lines.push(Line::from(vec![bold(format!("{:<12}", k)), Span::raw(v)]));
-    }
-    lines.push(Line::raw(""));
-    lines.push(section("HOME"));
-    for (k, v) in [
-        ("n", "nuevo agente"),
-        ("t", "tareas"),
-        ("m", "milestones"),
-        ("a", "avance del plan"),
-        ("b", "ramas de git"),
-        ("g", "status global"),
-        ("s", "sistema"),
-        ("p", "proveedores"),
-        ("r", "recovery"),
-        ("c", "contexto"),
-    ] {
-        lines.push(Line::from(vec![bold(format!("{:<12}", k)), Span::raw(v)]));
-    }
-    lines.push(Line::raw(""));
-    lines.push(section("CHAT / AGENTE"));
-    for (k, v) in [
-        ("Tab", "cambiar modelo"),
-        ("^Y", "copiar"),
-        ("^E", "exportar"),
-        ("^R", "revisar"),
-        ("^G", "integrar a main"),
-        ("F2", "ratón"),
-        ("m", "mensaje"),
-        ("p", "pausa"),
-        ("s", "modelo"),
-        ("v", "validación"),
-        ("g", "integrar"),
-        ("d", "diff"),
-        ("x", "detener"),
-    ] {
-        lines.push(Line::from(vec![bold(format!("{:<12}", k)), Span::raw(v)]));
+        (
+            "LISTAS",
+            &[
+                ("↑↓ j k", "mover la selección"),
+                ("Enter", "abrir o confirmar"),
+                ("Esc q", "volver"),
+                ("F1 ?", "esta ayuda"),
+            ],
+        ),
+        (
+            "VISTA DE AGENTE",
+            &[
+                ("←→", "pestaña"),
+                ("m p s", "mensaje · pausa · cambiar modelo"),
+                ("v g d", "validación · integrar · diff"),
+                ("x", "detener"),
+            ],
+        ),
+    ];
+    for (title, keys) in groups {
+        lines.push(Line::raw(""));
+        lines.push(section(title));
+        for (k, v) in keys {
+            lines.push(Line::from(vec![bold(format!("{k:<14}")), Span::raw(*v)]));
+        }
     }
     lines.push(Line::raw(""));
     lines.push(Line::from(dim(

@@ -1,0 +1,34 @@
+{
+    "models": [
+        {
+            "id": "gemini-3-flash-preview",
+            "displayName": "Gemini 3 Flash Preview",
+            "efforts": ["low", "medium", "high"],
+            "defaultEffort": "high",
+            "default": false
+        },
+        {
+            "id": "claude-sonnet-5-5",
+            "displayName": "Claude Sonnet 5.5",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "defaultEffort": "high",
+            "default": false
+        },
+        {
+            "id": "gpt-6.1-terra",
+            "displayName": "GPT-6.1 Terra",
+            "efforts": ["none", "low", "medium", "high", "xhigh", "max"],
+            "defaultEffort": "low",
+            "default": true
+        },
+        {
+            "id": "junie-lite",
+            "displayName": "Junie Lite",
+            "efforts": ["high"],
+            "defaultEffort": "high",
+            "default": false
+        }
+    ],
+    "default": "gpt-6.1-terra",
+    "defaultEffort": "low"
+}

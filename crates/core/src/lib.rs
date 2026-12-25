@@ -2,6 +2,8 @@
 //! AGENT ≠ MODEL: el agente no guarda el modelo actual; eso vive en su run abierto.
 
 mod ansi;
+mod attachment;
+pub use attachment::{Attachment, AttachmentKind};
 mod config;
 mod decision;
 mod enums;

@@ -522,7 +522,7 @@ fn view_12_24_agent_history_and_failover_event() {
 fn view_22_providers() {
     let mut app = home_app();
     let calls = command(&mut app, "proveedores");
-    assert_eq!(methods(&calls), ["providers.list"]);
+    assert_eq!(methods(&calls), ["providers.list", "providers.list"]);
     insta::assert_snapshot!(draw(&app));
 }
 
@@ -1083,12 +1083,12 @@ fn chat_first_message_creates_the_chat_then_sends_and_switches() {
     assert!(app.chat.is_some());
     ok(&mut app, Req::Inspect, inspect());
 
-    // Mismo modelo → agent.send; otro modelo (Tab) → agent.switch con el mensaje.
+    // Mismo modelo → agent.send; otro modelo (Shift+Tab) → agent.switch con el mensaje.
     let cur = app.chat.as_ref().unwrap().model().unwrap().to_string();
     app.chat_model = Some(cur);
     press(&mut app, KeyCode::Char('x'));
     assert_eq!(methods(&press(&mut app, KeyCode::Enter)), ["agent.send"]);
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::BackTab);
     press(&mut app, KeyCode::Char('y'));
     assert_eq!(methods(&press(&mut app, KeyCode::Enter)), ["agent.switch"]);
 }
@@ -2033,8 +2033,8 @@ fn the_status_bar_shows_the_six_fields_when_it_fits() {
     assert!(bar.contains("cuota 15 % (reinicia en 2 h)"), "{bar}");
     assert!(bar.contains("arete-mobile"), "{bar}");
     assert!(bar.contains("rama main"), "{bar}");
-    assert!(bar.contains("tokens —"), "{bar}");
-    assert!(bar.contains("modo —"), "{bar}");
+    // Sin campos de relleno: lo que no tiene dato no se enseña.
+    assert!(!bar.contains("tokens") && !bar.contains("modo —"), "{bar}");
 }
 
 #[test]
@@ -2044,7 +2044,7 @@ fn the_status_bar_drops_the_last_fields_before_wrapping() {
     assert!(bar.starts_with("modelo claude/opus"), "{bar}");
     assert!(bar.contains("cuota 15 %"), "{bar}");
     assert!(bar.contains("rama main"), "{bar}");
-    for gone in ["arete-mobile", "tokens", "modo"] {
+    for gone in ["arete-mobile", "tokens"] {
         assert!(!bar.contains(gone), "a 90 columnas no cabe {gone}: {bar}");
     }
 }
@@ -2108,8 +2108,6 @@ fn the_status_bar_shows_a_dash_when_it_has_no_data() {
     // La carpeta sale del cwd, que existe aunque el proyecto no esté configurado.
     assert!(wide.contains("arete-mobile"), "{wide}");
     assert!(wide.contains("rama —"), "{wide}");
-    assert!(wide.contains("tokens —"), "{wide}");
-    assert!(wide.contains("modo —"), "{wide}");
 
     // En 40 columnas la carpeta ya no cabe, pero la línea no se parte ni se pasa de ancho.
     let narrow = status_bar(&app, 40);
@@ -2624,4 +2622,189 @@ fn the_chat_sidebar_lists_live_agents_by_name_and_ctrl_o_opens_one() {
     with_live_agents(&mut app);
     type_text(&mut app, "/agente al");
     assert_eq!(app.completions().1[0].insert, "/agente allegro");
+}
+
+// --- P23: el cuadro de mensaje -------------------------------------------------
+
+fn chord(app: &mut App, code: KeyCode, mods: KeyModifiers) -> Vec<Call> {
+    app.update(Msg::Key(KeyEvent::new(code, mods)))
+}
+
+#[test]
+fn a_question_mark_is_text_once_you_are_writing() {
+    let mut app = chat_app();
+    typed(&mut app, "qué tal?");
+    assert_eq!(app.screen, Screen::Chat);
+    assert_eq!(app.chat_input, "qué tal?");
+    // Con el cuadro vacío sigue abriendo la ayuda, y F1 siempre.
+    let mut app = chat_app();
+    press(&mut app, KeyCode::Char('?'));
+    assert_eq!(app.screen, Screen::Help);
+    let mut app = chat_app();
+    typed(&mut app, "x");
+    press(&mut app, KeyCode::F(1));
+    assert_eq!(app.screen, Screen::Help);
+}
+
+#[test]
+fn the_cursor_edits_in_the_middle_and_by_words() {
+    let mut app = chat_app();
+    typed(&mut app, "canción rota");
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Left);
+    }
+    press(&mut app, KeyCode::Backspace);
+    typed(&mut app, "n muy ");
+    assert_eq!(app.chat_input, "canción muy  rota");
+    assert!(draw(&app).contains("canción muy ▏ rota"));
+    press(&mut app, KeyCode::End);
+    chord(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+    assert_eq!(app.chat_input, "canción muy  ");
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Delete);
+    assert_eq!(app.chat_input, "anción muy  ");
+    chord(&mut app, KeyCode::Enter, KeyModifiers::ALT);
+    assert_eq!(app.chat_input, "\nanción muy  ");
+}
+
+#[test]
+fn up_and_down_walk_your_own_messages_and_give_the_draft_back() {
+    let mut app = chat_app();
+    ok(&mut app, Req::ChatGet, json!({ "agent_id": "01CHAT" }));
+    app.chat.as_mut().unwrap().messages = serde_json::from_value(json!([
+        { "role": "USER", "content": "primero", "at": NOW - 3 },
+        { "role": "ASSISTANT", "content": "vale", "at": NOW - 2 },
+        { "role": "USER", "content": "segundo", "at": NOW - 1 },
+    ]))
+    .unwrap();
+    typed(&mut app, "borrador");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.chat_input, "segundo");
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.chat_input, "primero");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.chat_input, "borrador");
+}
+
+#[test]
+fn esc_clears_first_and_then_interrupts_the_turn() {
+    let mut app = chat_running_app();
+    typed(&mut app, "x");
+    assert!(press(&mut app, KeyCode::Esc).is_empty());
+    assert!(app.chat_input.is_empty());
+    let calls = press(&mut app, KeyCode::Esc);
+    assert_eq!(methods(&calls), ["agent.interrupt"]);
+    assert_eq!(calls[0].params, json!({ "agent": "01CHAT" }));
+}
+
+#[test]
+fn ctrl_c_asks_twice_in_the_chat() {
+    let mut app = chat_app();
+    typed(&mut app, "algo");
+    ctrl(&mut app, 'c');
+    assert!(app.chat_input.is_empty() && !app.quit);
+    ctrl(&mut app, 'c');
+    assert!(!app.quit);
+    ctrl(&mut app, 'c');
+    assert!(app.quit);
+}
+
+#[test]
+fn tab_searches_models_and_keeps_what_you_were_writing() {
+    let mut app = chat_app();
+    typed(&mut app, "revisa esto");
+    press(&mut app, KeyCode::Tab);
+    typed(&mut app, "son");
+    let (title, found) = app.completions();
+    assert_eq!(title, "Modelo del próximo mensaje");
+    assert_eq!(found.len(), 1, "{found:?}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.chat_model.as_deref(), Some("claude/sonnet"));
+    assert_eq!(app.chat_input, "revisa esto");
+    // Esc cierra el buscador sin cambiar nada.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.chat_input, "revisa esto");
+}
+
+#[test]
+fn a_bus_event_can_be_shown_without_waiting_for_the_tick() {
+    let mut app = chat_app();
+    for req in [Req::Agents, Req::System, Req::Models] {
+        ok(&mut app, req, json!({}));
+    }
+    while app.wants_refresh() {
+        app.flush();
+    }
+    app.update(Msg::Event("agent.event".into(), serde_json::Value::Null));
+    for _ in 0..20 {
+        ok(&mut app, Req::Agents, json!({}));
+    }
+    assert!(app.wants_refresh());
+    assert!(!app.flush().is_empty());
+    assert!(
+        !app.wants_refresh(),
+        "con respuestas pendientes no se apilan"
+    );
+}
+
+// --- P24: adjuntos y vista previa ----------------------------------------------
+
+#[test]
+fn dropping_a_file_attaches_it_and_it_travels_with_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("mi foto.png");
+    std::fs::write(&img, b"x").unwrap();
+    let path = img.display().to_string();
+    let mut app = chat_app();
+    // Las terminales pegan entre comillas la ruta de un archivo con espacios.
+    app.update(Msg::Paste(format!("\"{path}\"")));
+    assert!(app.chat_input.is_empty());
+    assert!(draw(&app).contains("con mi foto.png"));
+    typed(&mut app, "qué ves");
+    let calls = press(&mut app, KeyCode::Enter);
+    assert_eq!(calls[0].params["attachments"], json!([path]));
+    assert!(app.attachments.is_empty());
+    // En Windows llega tecla por tecla, a media frase.
+    typed(&mut app, &format!("mira \"{path}\""));
+    assert_eq!(app.chat_input, "mira ");
+    assert_eq!(app.attachments, [path]);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.attachments.is_empty());
+    // Una ruta que no existe es texto normal.
+    app.update(Msg::Paste("/no/existe.png".into()));
+    assert_eq!(app.chat_input, "/no/existe.png");
+}
+
+#[test]
+fn the_preview_opens_scrolls_and_comes_back_to_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("n.md"), "# Título\n- uno").unwrap();
+    let mut app = chat_app();
+    app.cwd = dir.path().display().to_string();
+    app.project = json!({ "initialized": true });
+    command(&mut app, "ver n.md");
+    assert_eq!(app.screen, Screen::Preview);
+    let path = app.preview_request.take().expect("pide leer el archivo");
+    app.update(Msg::Preview(Box::new(symphony_tui::preview::load(path))));
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Título") && screen.contains("• uno"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.screen, Screen::Chat);
+    command(&mut app, "ver falta.md");
+    assert!(matches!(&app.notice, Some(Notice::Error(m)) if m.contains("falta.md")));
+}
+
+#[test]
+fn a_queued_message_stays_in_sight() {
+    let mut app = chat_running_app();
+    app.chat.as_mut().unwrap().inspect =
+        json!({ "agent": { "state": "RUNNING", "queued": ["y agrega tests"] } });
+    assert!(draw(&app).contains("en cola › y agrega tests"));
 }

@@ -547,17 +547,18 @@ async fn a_completed_agent_keeps_its_worktree_for_a_week() {
 fn cargo_builds_of_agents_share_one_build_dir() {
     let user_chose = std::env::var_os("CARGO_TARGET_DIR").is_some()
         || std::env::var_os("CARGO_BUILD_BUILD_DIR").is_some();
+    let idle = |_: &std::path::Path| false;
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join(".symphony");
     let wt = home.join("worktrees").join("p").join("agent-001");
     std::fs::create_dir_all(&wt).unwrap();
     assert!(
-        symphony_daemon::gc::cargo_env(&home, &wt).is_empty(),
+        symphony_daemon::gc::cargo_env(&home, &wt, &idle).is_empty(),
         "sin Cargo.toml"
     );
     std::fs::write(wt.join("Cargo.toml"), "").unwrap();
     std::fs::write(d.path().join("Cargo.toml"), "").unwrap();
-    let env = symphony_daemon::gc::cargo_env(&home, &wt);
+    let env = symphony_daemon::gc::cargo_env(&home, &wt, &idle);
     if !user_chose {
         assert_eq!(
             env,
@@ -565,7 +566,7 @@ fn cargo_builds_of_agents_share_one_build_dir() {
                 "CARGO_BUILD_BUILD_DIR".to_string(),
                 home.join("cache")
                     .join("cargo-build")
-                    .join("1")
+                    .join("0")
                     .display()
                     .to_string()
             )]
@@ -574,16 +575,27 @@ fn cargo_builds_of_agents_share_one_build_dir() {
         let next = home.join("worktrees").join("p").join("agent-002");
         std::fs::create_dir_all(&next).unwrap();
         std::fs::write(next.join("Cargo.toml"), "").unwrap();
-        assert_ne!(symphony_daemon::gc::cargo_env(&home, &next), env);
+        assert_ne!(symphony_daemon::gc::cargo_env(&home, &next, &idle), env);
+        // Los nombres musicales (P21) también se reparten.
+        let slots: std::collections::HashSet<_> = ["allegro", "adagio", "presto", "andante"]
+            .iter()
+            .map(|n| {
+                let wt = home.join("worktrees").join("p").join(n);
+                std::fs::create_dir_all(&wt).unwrap();
+                std::fs::write(wt.join("Cargo.toml"), "").unwrap();
+                symphony_daemon::gc::cargo_env(&home, &wt, &idle)
+            })
+            .collect();
+        assert!(slots.len() > 1, "{slots:?}");
     }
     assert!(
-        symphony_daemon::gc::cargo_env(&home, d.path()).is_empty(),
+        symphony_daemon::gc::cargo_env(&home, d.path(), &idle).is_empty(),
         "el repo del usuario"
     );
     if cfg!(windows) && !user_chose {
         let upper = PathBuf::from(wt.to_string_lossy().to_uppercase());
         assert_eq!(
-            symphony_daemon::gc::cargo_env(&home, &upper).len(),
+            symphony_daemon::gc::cargo_env(&home, &upper, &idle).len(),
             1,
             "mayúsculas"
         );
@@ -4555,9 +4567,193 @@ kind = "plan"
 content = "# Plan: rotación\n## Fase 1: primera\n- [ ] uno\n- [ ] dos\n- [ ] tres\n## Fase 2: segunda\n- [ ] cuatro\n- [ ] cinco\n"
 "##;
 
+fn ask_before_each_phase(e: &Env) {
+    std::fs::write(
+        e.home.join("config.toml"),
+        "[plan]\nenabled = true\nphase_start = \"ask\"\nmin_tasks_per_phase = 2\n",
+    )
+    .unwrap();
+}
+
+/// ADR-0027 §3: por defecto (`phase_start = "auto"`) el tope de tareas abre una sesión nueva y
+/// el agente termina sin que nadie confirme nada.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_task_cap_rolls_to_a_new_session_without_asking() {
+    let e = env(THREE_THEN_TWO, None).await;
+    let created = e
+        .runtime
+        .create_agent(req(&e, "Sin parar", Execution::Exact("fake/fast".into())))
+        .await
+        .unwrap();
+    let agent = created.agent_id.to_string();
+    wait_state(&e, &agent, "COMPLETED").await;
+    e.runtime.wait_executors().await;
+    e.writer.handle().flush().await.unwrap();
+    assert_eq!(run_rows(&e, &agent).len(), 2);
+    assert!(first_user_message(&e, &agent, 2).starts_with("Retomas una tarea"));
+    e.writer.shutdown();
+}
+
+/// P23.B2: interrumpir corta el turno y deja el chat listo para el siguiente mensaje.
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupting_a_turn_leaves_the_chat_ready_for_the_next_message() {
+    let e = env("[[step]]\nkind = \"hang\"\n", None).await;
+    let mut r = req(&e, "Hola", Execution::Exact("fake/fast".into()));
+    r.chat = true;
+    let created = e.runtime.create_agent(r).await.unwrap();
+    let agent = created.agent_id.to_string();
+    wait_state(&e, &agent, "RUNNING").await;
+    e.runtime.interrupt(created.agent_id).await.unwrap();
+    wait_state(&e, &agent, "READY").await;
+    assert!(created.worktree.exists());
+    // El chat sigue vivo: acepta otro turno.
+    e.runtime
+        .continue_session(created.agent_id, "otra cosa")
+        .await
+        .unwrap();
+    wait_state(&e, &agent, "RUNNING").await;
+    e.runtime.stop(created.agent_id).await.unwrap();
+    e.writer.shutdown();
+}
+
+/// SYM-05: con el CLI ocupado y sordo a mitad de turno, el mensaje espera y entra solo después.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_to_a_busy_agent_waits_for_the_next_turn() {
+    let e = env_with(
+        &[("fake-deaf", "[[step]]\nkind = \"sleep\"\nms = 2500\n")],
+        None,
+    )
+    .await;
+    let reactor = symphony_daemon::dependencies::spawn(
+        e.runtime.clone(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let mut r = req(&e, "Hola", Execution::Exact("fake-deaf/fast".into()));
+    r.chat = true;
+    let created = e.runtime.create_agent(r).await.unwrap();
+    let agent = created.agent_id;
+    for text in ["uno más", "y otro"] {
+        assert!(e.runtime.deliver(agent, text, Vec::new()).await.unwrap());
+    }
+    assert_eq!(e.runtime.queued_texts(agent), ["uno más", "y otro"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while run_rows(&e, &agent.to_string()).len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "nunca se entregó");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(e.runtime.queued_texts(agent).is_empty());
+    wait_state(&e, &agent.to_string(), "READY").await;
+    e.runtime.wait_executors().await;
+    e.writer.handle().flush().await.unwrap();
+    assert_eq!(
+        one::<i64>(
+            &e,
+            "SELECT COUNT(*) FROM messages WHERE role = 'USER' AND content LIKE '%uno más%y otro%'"
+        ),
+        1,
+        "los dos entran juntos, en un turno"
+    );
+    reactor.abort();
+    e.writer.shutdown();
+}
+
+/// Un agente más con la RAM al tope espera en vez de arrancar, y arranca solo cuando baja.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_agent_waits_while_ram_is_short() {
+    let e = env("[[step]]\nkind = \"hang\"\n", None).await;
+    let sched = Arc::new(symphony_daemon::scheduling::Scheduling::new(
+        Default::default(),
+    ));
+    e.runtime.set_scheduling(sched.clone());
+    let new = |title: &str| req(&e, title, Execution::Exact("fake/fast".into()));
+    sched.set_pressure(10.0, 95.0);
+    // El primero arranca aunque falte RAM: nadie más la va a soltar.
+    let first = e.runtime.create_agent(new("Primero")).await.unwrap();
+    assert!(e.runtime.is_live(first.agent_id));
+    let second = e.runtime.create_agent(new("Segundo")).await.unwrap();
+    wait_state(&e, &second.agent_id.to_string(), "WAITING_RESOURCE").await;
+    assert!(!e.runtime.is_live(second.agent_id));
+    sched.set_pressure(10.0, 40.0);
+    wait_state(&e, &second.agent_id.to_string(), "RUNNING").await;
+    e.runtime.stop(first.agent_id).await.unwrap();
+    e.runtime.stop(second.agent_id).await.unwrap();
+    e.writer.shutdown();
+}
+
+/// SYM-02: un fallo dice si dejó trabajo, y al reanudar no se detiene por el bloqueo viejo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_plan_reports_its_work_and_reopens_on_restart() {
+    let script = r##"
+[[step]]
+kind = "edit"
+path = "hecho.txt"
+content = "algo\n"
+[[step]]
+kind = "plan"
+content = "# Plan: x\n## Fase 1: unica\n- [x] uno\n- [!] dos\n  > no hay red\n"
+"##;
+    let e = env(script, None).await;
+    let created = e
+        .runtime
+        .create_agent(req(&e, "Falla", Execution::Exact("fake/fast".into())))
+        .await
+        .unwrap();
+    let agent = created.agent_id.to_string();
+    wait_state(&e, &agent, "FAILED").await;
+    e.runtime.wait_executors().await;
+    let why: String = one(
+        &e,
+        &format!("SELECT state_reason FROM agents WHERE id = '{agent}'"),
+    );
+    assert!(
+        why.contains("no hay red") && why.contains("trabajo guardado"),
+        "{why}"
+    );
+    let plan = symphony_daemon::plan::plan_file(&created.worktree, created.task_id);
+    symphony_daemon::plan::reopen_failed(&created.worktree, created.task_id);
+    let text = std::fs::read_to_string(plan).unwrap();
+    assert!(
+        text.contains("- [ ] dos") && text.contains("- [x] uno"),
+        "{text}"
+    );
+    e.writer.shutdown();
+}
+
+/// ADR-0027 §2: un agente sin proveedor vuelve solo cuando alguno se recupera, y no antes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_waiting_for_a_provider_resumes_when_one_recovers() {
+    let e = env_with(&[("alpha", QUOTA), ("beta", SAY)], None).await;
+    set_health(&e, "beta", "EXHAUSTED", "KNOWN", Some(0.0), None).await;
+    let created = e
+        .runtime
+        .create_agent(req(&e, "espera", Execution::Exact("alpha/fast".into())))
+        .await
+        .unwrap();
+    let agent = created.agent_id.to_string();
+    wait_state(&e, &agent, "WAITING_PROVIDER").await;
+    e.runtime.wait_executors().await;
+    e.runtime.retry_waiting_providers().await;
+    wait_state(&e, &agent, "WAITING_PROVIDER").await;
+
+    set_health(&e, "beta", "HEALTHY", "UNKNOWN", None, None).await;
+    e.runtime.retry_waiting_providers().await;
+    wait_state(&e, &agent, "COMPLETED").await;
+    e.runtime.wait_executors().await;
+    e.writer.handle().flush().await.unwrap();
+    assert_eq!(
+        one::<i64>(
+            &e,
+            "SELECT COUNT(*) FROM recovery_items WHERE status = 'OPEN'"
+        ),
+        0
+    );
+    e.writer.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn three_tasks_in_a_session_wait_for_compact_then_handoff() {
     let e = env(THREE_THEN_TWO, None).await;
+    ask_before_each_phase(&e);
     let created = e
         .runtime
         .create_agent(req(
@@ -4625,6 +4821,7 @@ async fn three_tasks_in_a_session_wait_for_compact_then_handoff() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_compact_capable_provider_runs_slash_compact_on_the_same_session() {
     let e = env_with(&[("fake-compact", THREE_THEN_TWO)], None).await;
+    ask_before_each_phase(&e);
     let created = e
         .runtime
         .create_agent(req(

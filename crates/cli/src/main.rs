@@ -1,8 +1,11 @@
 mod client;
 mod harness;
+mod heavy;
 mod hook;
 mod mcp;
+mod ollama_chat;
 mod orchester;
+mod quotas;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -44,6 +47,9 @@ enum Cmd {
         /// Cuántos días hacia atrás (por defecto 7).
         #[arg(long, default_value_t = 7)]
         days: i64,
+        /// Consulta las cuotas reales en vivo por proveedor (caché de 60 s).
+        #[arg(long)]
+        live: bool,
     },
     /// Prepara la carpeta actual como proyecto de Symphony (crea `.symphony/project.toml`).
     Init {
@@ -56,6 +62,15 @@ enum Cmd {
         /// Si la carpeta no es un repositorio git, crea uno (los worktrees lo necesitan).
         #[arg(long)]
         git_init: bool,
+    },
+    /// Conversación suelta, fuera de tus proyectos: abre el chat en `~/.symphony/talk/<nombre>`.
+    Talk {
+        /// Nombre de la conversación; con el mismo nombre se retoma.
+        #[arg(default_value = "general")]
+        name: String,
+        /// Lista las conversaciones que hay.
+        #[arg(long)]
+        list: bool,
     },
     /// Crea un agente nuevo con su tarea y workspace aislado.
     Spawn {
@@ -82,6 +97,9 @@ enum Cmd {
         /// Directorio raíz del proyecto (default: actual).
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Adjunta una imagen o archivo al prompt (repetible).
+        #[arg(long = "attach")]
+        attach: Vec<PathBuf>,
     },
     /// Lista los agentes del proyecto.
     Agents {
@@ -95,6 +113,9 @@ enum Cmd {
         agent: String,
         /// Mensaje a enviar.
         message: String,
+        /// Adjunta una imagen o archivo al mensaje (repetible).
+        #[arg(long = "attach")]
+        attach: Vec<PathBuf>,
     },
     /// Pausa (suspende) el executor de un agente.
     Pause {
@@ -228,6 +249,22 @@ enum Cmd {
     Hook {
         #[command(subcommand)]
         action: HookCmd,
+    },
+    /// Uso interno: puente HTTP contra Ollama local para `OllamaAdapter` (ADR-0026).
+    #[command(hide = true, name = "ollama-chat")]
+    OllamaChat {
+        /// Modelo de Ollama (ej. `gemma3:1b`).
+        #[arg(long)]
+        model: String,
+        /// Imágenes adjuntas (repetible); se envían en base64 en `messages[].images`.
+        #[arg(long = "image")]
+        images: Vec<PathBuf>,
+        /// Archivo JSON donde se carga y persiste el historial de la conversación.
+        #[arg(long)]
+        session: Option<PathBuf>,
+        /// Dirección loopback de Ollama (por defecto `OLLAMA_HOST` o `http://127.0.0.1:11434`).
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -509,7 +546,39 @@ fn print_shared(res: &Value) {
     }
 }
 
+/// El nombre es una carpeta: nada de rutas ni nombres que Windows no acepta.
+fn talk_name(name: &str) -> miette::Result<&str> {
+    let ok = !name.is_empty()
+        && name.len() <= 40
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(name)
+    } else {
+        Err(miette::miette!(
+            "«{name}» no sirve de nombre: usa letras, números, `-` y `_` (hasta 40)"
+        ))
+    }
+}
+
+fn talks(base: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(base)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 fn main() -> miette::Result<()> {
+    // Enlazado como `cargo`, `npm`…: no es `symphony`, es ese programa con turno.
+    if let Some(name) = heavy::shim_name() {
+        std::process::exit(heavy::run_shim(&name));
+    }
     let cli = Cli::parse();
     // Antes que nada: un hook nunca puede fallar por el home, el runtime o el daemon.
     if let Some(Cmd::Hook {
@@ -526,7 +595,40 @@ fn main() -> miette::Result<()> {
     {
         return migrate_split();
     }
-    let home = SymphonyHome::resolve().into_diagnostic()?;
+    // El puente de Ollama habla directo con loopback por TcpStream: sin runtime async ni proyecto.
+    if let Some(Cmd::OllamaChat {
+        model,
+        images,
+        session,
+        host,
+    }) = cli.command
+    {
+        return ollama_chat::run(ollama_chat::Options {
+            model,
+            images,
+            session,
+            host,
+        });
+    }
+    let talk = matches!(cli.command, Some(Cmd::Talk { .. }));
+    if let Some(Cmd::Talk { name, list }) = &cli.command {
+        let base = SymphonyHome::user().into_diagnostic()?.root().join("talk");
+        if *list {
+            for name in talks(&base) {
+                println!("{name}");
+            }
+            return Ok(());
+        }
+        let dir = base.join(talk_name(name)?);
+        std::fs::create_dir_all(&dir).into_diagnostic()?;
+        std::env::set_current_dir(&dir).into_diagnostic()?;
+    }
+    let home = if talk {
+        // Siempre la suya, aunque `SYMPHONY_HOME` apunte a otro proyecto.
+        SymphonyHome::at(std::env::current_dir().into_diagnostic()?.join(".symphony"))
+    } else {
+        SymphonyHome::resolve().into_diagnostic()?
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -536,10 +638,11 @@ fn main() -> miette::Result<()> {
 
 async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
     let home = home.root();
+    let talk = matches!(cli.command, Some(Cmd::Talk { .. }));
     match cli.command {
-        // Ya atendida en `main`, antes de buscar el proyecto.
-        Some(Cmd::Migrate { .. }) => {}
-        None => {
+        // Ya atendidas en `main`, antes de buscar el proyecto.
+        Some(Cmd::Migrate { .. } | Cmd::OllamaChat { .. }) => {}
+        None | Some(Cmd::Talk { .. }) => {
             use std::io::IsTerminal;
             if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
                 println!(
@@ -552,7 +655,15 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .display()
                 .to_string();
-            let requests = client::connect_or_start(home).await?;
+            let mut requests = client::connect_or_start(home).await?;
+            if talk && !home.join("project.toml").is_file() {
+                client::call(
+                    &mut requests,
+                    "project.init",
+                    json!({ "project_root": cwd, "kind": "general", "git_init": true }),
+                )
+                .await?;
+            }
             let events = client::connect_or_start(home).await?;
             symphony_tui::run(requests, events, cwd)
                 .await
@@ -601,11 +712,16 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
                 "providers.list"
             };
             let mut conn = client::connect_or_start(home).await?;
-            print_providers(&client::call(&mut conn, method, json!({})).await?);
+            print_providers(&client::call(&mut conn, method, json!({ "live": true })).await?);
         }
-        Some(Cmd::Usage { days }) => {
+        Some(Cmd::Usage { days, live }) => {
             let mut conn = client::connect_or_start(home).await?;
-            print_usage(&client::call(&mut conn, "usage.get", json!({ "days": days })).await?);
+            if live {
+                let res = client::call(&mut conn, "usage.live", json!({})).await?;
+                print!("{}", quotas::format_live_usage(&res));
+            } else {
+                print_usage(&client::call(&mut conn, "usage.get", json!({ "days": days })).await?);
+            }
         }
         Some(Cmd::Status) => {
             let mut conn = client::connect_or_start(home).await?;
@@ -646,27 +762,27 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
             priority,
             description,
             cwd,
+            attach,
         }) => {
             let cwd_str = cwd
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
                 .display()
                 .to_string();
+            let mut params = json!({
+                "title": task,
+                "description": description,
+                "project_root": cwd_str,
+                "model": model,
+                "profile": profile,
+                "failover": db_value(&failover),
+                "context_mode": db_value(&context_mode),
+                "priority": priority,
+            });
+            if !attach.is_empty() {
+                params["attachments"] = json!(resolve_attachments(&attach));
+            }
             let mut conn = client::connect_or_start(home).await?;
-            let res = client::call(
-                &mut conn,
-                "agent.create",
-                json!({
-                    "title": task,
-                    "description": description,
-                    "project_root": cwd_str,
-                    "model": model,
-                    "profile": profile,
-                    "failover": db_value(&failover),
-                    "context_mode": db_value(&context_mode),
-                    "priority": priority,
-                }),
-            )
-            .await?;
+            let res = client::call(&mut conn, "agent.create", params).await?;
             print_spawn(&res);
         }
         Some(Cmd::Agents { all }) => {
@@ -683,14 +799,17 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
             .await?;
             print_agents(&res);
         }
-        Some(Cmd::Send { agent, message }) => {
+        Some(Cmd::Send {
+            agent,
+            message,
+            attach,
+        }) => {
+            let mut params = json!({ "agent": agent, "text": message });
+            if !attach.is_empty() {
+                params["attachments"] = json!(resolve_attachments(&attach));
+            }
             let mut conn = client::connect_or_start(home).await?;
-            let _ = client::call(
-                &mut conn,
-                "agent.send",
-                json!({ "agent": agent, "text": message }),
-            )
-            .await?;
+            let _ = client::call(&mut conn, "agent.send", params).await?;
             println!("mensaje enviado al agente {agent}");
         }
         Some(Cmd::Pause { agent }) => {
@@ -1212,18 +1331,28 @@ fn print_providers(v: &Value) {
         println!("No hay proveedores registrados.");
         return;
     }
+    let cells: Vec<String> = rows
+        .iter()
+        .map(|p| quotas::provider_quota_cell(p, &quota_label(&p["health"])))
+        .collect();
+    let quota_width = cells
+        .iter()
+        .map(|c| c.chars().count())
+        .max()
+        .unwrap_or(14)
+        .max(14);
     println!(
-        "{:<10} {:<10} {:<13} {:<14} {:<10} {:>7}  RUTA",
+        "{:<10} {:<10} {:<13} {:<quota_width$} {:<10} {:>7}  RUTA",
         "PROVEEDOR", "ESTADO", "SALUD", "CUOTA", "VERSIÓN", "MODELOS"
     );
-    for p in rows {
+    for (p, quota_col) in rows.iter().zip(cells.iter()) {
         let text = |k: &str| p[k].as_str().unwrap_or("—").to_string();
         println!(
-            "{:<10} {:<10} {:<13} {:<14} {:<10} {:>7}  {}",
+            "{:<10} {:<10} {:<13} {:<quota_width$} {:<10} {:>7}  {}",
             text("display_name"),
             text("setup_state"),
             p["health"]["state"].as_str().unwrap_or("UNKNOWN"),
-            quota_label(&p["health"]),
+            quota_col,
             text("cli_version"),
             p["models"],
             text("cli_path")
@@ -1485,6 +1614,22 @@ fn print_usage(v: &Value) {
     );
 }
 
+/// Resuelve las rutas relativas de `--attach` contra el cwd del usuario antes de mandarlas al daemon.
+fn resolve_attachments(paths: &[PathBuf]) -> Vec<String> {
+    let cwd = std::env::current_dir().ok();
+    paths
+        .iter()
+        .map(|p| {
+            let resolved = if p.is_relative() {
+                cwd.as_ref().map_or_else(|| p.clone(), |dir| dir.join(p))
+            } else {
+                p.clone()
+            };
+            resolved.display().to_string()
+        })
+        .collect()
+}
+
 /// `same-provider` → `SAME_PROVIDER`: los flags aceptan la forma de CLI, la DB la suya.
 fn db_value(flag: &str) -> String {
     flag.trim().to_ascii_uppercase().replace('-', "_")
@@ -1530,5 +1675,53 @@ mod tests {
     fn cli_definition_is_valid() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn spawn_and_send_parse_repeatable_attach_flag() {
+        let cli = Cli::try_parse_from([
+            "symphony",
+            "spawn",
+            "revisa",
+            "--attach",
+            "captura.png",
+            "--attach",
+            "spec.pdf",
+        ])
+        .unwrap();
+        let Some(Cmd::Spawn { task, attach, .. }) = cli.command else {
+            panic!("se esperaba Cmd::Spawn");
+        };
+        assert_eq!(task, "revisa");
+        assert_eq!(
+            attach,
+            vec![PathBuf::from("captura.png"), PathBuf::from("spec.pdf")]
+        );
+
+        let cli = Cli::try_parse_from([
+            "symphony",
+            "send",
+            "1",
+            "mira esto",
+            "--attach",
+            "diagrama.jpg",
+            "--attach",
+            "datos.csv",
+        ])
+        .unwrap();
+        let Some(Cmd::Send {
+            agent,
+            message,
+            attach,
+        }) = cli.command
+        else {
+            panic!("se esperaba Cmd::Send");
+        };
+        assert_eq!(agent, "1");
+        assert_eq!(message, "mira esto");
+        assert_eq!(
+            attach,
+            vec![PathBuf::from("diagrama.jpg"), PathBuf::from("datos.csv")]
+        );
     }
 }

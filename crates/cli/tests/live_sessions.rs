@@ -70,6 +70,7 @@ fn run_live(adapter: &dyn ProviderAdapter, model: &str) {
             "Use the shell tool to run exactly: git status . Then reply with the single word: done"
                 .into(),
         session_id: None,
+        attachments: Vec::new(),
         hook: Some(HookCommand {
             program: symphony.into(),
             args: vec!["hook".into(), "emit".into()],

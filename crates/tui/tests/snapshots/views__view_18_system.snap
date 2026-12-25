@@ -28,5 +28,5 @@ expression: draw(&app)
 "│                                                                                              │"
 "│                                                                                              │"
 "└──────────────────────────────────────────────────────────────────────────────────────────────┘"
-"modelo —  |  cuota —  |  rama main                                                              "
+"modelo —  |  cuota —  |  rama main  |  RAM 64 %                                                 "
 " p cambiar perfil · r releer · Esc volver                                                       "

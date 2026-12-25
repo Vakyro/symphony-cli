@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 symphony-protocol = { path = "../protocol" }
 ratatui.workspace = true
+image.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 

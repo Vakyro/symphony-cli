@@ -250,6 +250,13 @@ impl Scheduling {
         }
     }
 
+    /// La última lectura de RAM pasa el techo del perfil.
+    pub fn ram_is_short(&self) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|i| i.pressure.1 > i.core.limits().ram_ceiling_pct)
+    }
+
     pub fn snapshot(&self) -> Option<Snapshot> {
         self.inner.lock().ok().map(|i| i.core.snapshot(now_ms()))
     }

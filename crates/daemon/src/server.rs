@@ -34,14 +34,48 @@ const HOOK_TIMEOUT_MARGIN: Duration = Duration::from_secs(5);
 /// Tiempo que se espera a las conexiones abiertas al apagar.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Sin clientes ni agentes durante este tiempo, el daemon se apaga: hay uno por proyecto y antes
+/// se quedaban todos en memoria. El siguiente `symphony` lo vuelve a arrancar.
+const IDLE_EXIT: Duration = Duration::from_secs(10 * 60);
+const IDLE_CHECK: Duration = Duration::from_secs(30);
+
+/// Desde cuándo no hay nada que hacer.
+#[derive(Default)]
+struct Idle(Option<Instant>);
+
+impl Idle {
+    fn expired(&mut self, quiet: bool, now: Instant, limit: Duration) -> bool {
+        if !quiet {
+            self.0 = None;
+            return false;
+        }
+        now.duration_since(*self.0.get_or_insert(now)) >= limit
+    }
+}
+
 /// Plazo para atender un request. `hook.emit` puede retener una operación pesada hasta el
 /// `hold_for` del proveedor: el plazo del IPC tiene que cubrir esa espera (auditoría
 /// P13.S5). Si la cortara antes, se saltaría el cierre (registro de la herramienta, estado
 /// del agente, respuesta `deny`) y el hook leería el corte como «sin veto».
 fn request_deadline(state: &State, req: &Request) -> Duration {
-    if req.method == "hook.emit" {
+    if matches!(req.method.as_str(), "hook.emit" | "op.begin") {
         let provider = req.params.get("provider").and_then(Value::as_str);
         return state.scheduling.hold_for(provider) + HOOK_TIMEOUT_MARGIN;
+    }
+    // Crear un agente corre `[worktree] prepare` (un `pnpm install` tarda minutos): cortarlo a
+    // medias dejaba un worktree huérfano.
+    if matches!(req.method.as_str(), "agent.create" | "agent.spawn") {
+        return Duration::from_secs(30 * 60);
+    }
+    if req.method == "usage.live"
+        || (matches!(req.method.as_str(), "providers.list" | "providers.refresh")
+            && req
+                .params
+                .get("live")
+                .and_then(Value::as_bool)
+                .unwrap_or(false))
+    {
+        return Duration::from_secs(15);
     }
     REQUEST_TIMEOUT
 }
@@ -427,9 +461,19 @@ pub async fn serve(home: &Path, shutdown: CancellationToken) -> Result<(), Daemo
     });
     let tracker = TaskTracker::new();
 
+    let mut idle = Idle::default();
+    let mut check = tokio::time::interval(IDLE_CHECK);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             () = shutdown.cancelled() => break,
+            _ = check.tick() => {
+                let quiet = tracker.is_empty() && !state.runtime.has_pending_work();
+                if idle.expired(quiet, Instant::now(), IDLE_EXIT) {
+                    tracing::info!("sin clientes ni agentes: el daemon se apaga y vuelve a arrancar solo");
+                    shutdown.cancel();
+                }
+            }
             accepted = listener.accept() => match accepted {
                 Ok(stream) => { tracker.spawn(handle(stream, state.clone())); }
                 Err(e) => tracing::warn!(error = %e, "fallo al aceptar una conexión"),
@@ -633,25 +677,30 @@ async fn dispatch(req: Request, state: &State) -> Response {
             Response::ok(req.id, json!({ "stopping": true }))
         }
         "hook.emit" => hook_emit(req, state).await,
-        "providers.list" => providers_list(req, state),
+        "op.begin" => op_begin(req, state).await,
+        "op.end" => op_end(&req, state),
+        "providers.list" => providers_list(req, state).await,
         "usage.get" => usage_get(req, state),
+        "usage.live" => usage_live(req, state).await,
         "usage.global" => usage_global(req, state),
         "git.branches" => git_branches(req, state),
         "git.checkout" => git_checkout(req, state),
         "git.delete_branch" => git_delete_branch(req, state),
         "providers.refresh" => match refresh_providers(&state.writer).await {
-            Ok(()) => providers_list(req, state),
+            Ok(()) => providers_list(req, state).await,
             Err(e) => Response::error(req.id, "store_error", e.to_string()),
         },
         "agent.create" | "agent.spawn" => agent_create(req, state).await,
         "agent.list" | "agents.list" => agent_list(req, state),
         "chat.get" => chat_get(req, state),
+        "chat.send" => chat_send(req, state).await,
         "skills.list" => skills_list(&req),
         "agent.inspect" => agent_inspect(req, state).await,
         "agent.send" => agent_send(req, state).await,
         "agent.pause" => agent_pause(req, state).await,
         "agent.resume" => agent_resume(req, state).await,
         "agent.stop" => agent_stop(req, state).await,
+        "agent.interrupt" => agent_interrupt(req, state).await,
         "agent.kill" => agent_kill(req, state).await,
         "agent.switch" => agent_switch(req, state).await,
         "agent.next_phase" => agent_next_phase(req, state).await,
@@ -839,6 +888,22 @@ async fn agent_create(req: Request, state: &State) -> Response {
         }
     };
 
+    let raw_attachments = match crate::attachments::parse_param(p) {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
+    };
+    let attachments = match crate::attachments::ingest(
+        &raw_attachments,
+        Some(&project_root),
+        &state.writer,
+        &state.objects,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_attachment", e),
+    };
+
     let create_req = crate::runtime::CreateAgent {
         project_root,
         title,
@@ -856,7 +921,12 @@ async fn agent_create(req: Request, state: &State) -> Response {
     // En su propia tarea: si el request vence (REQUEST_TIMEOUT), la creación
     // termina igual (o hace su rollback) en vez de cortarse con el worktree a medias.
     let runtime = state.runtime.clone();
-    let created = tokio::spawn(async move { runtime.create_agent(create_req).await }).await;
+    let created = tokio::spawn(async move {
+        runtime
+            .create_agent_with_attachments(create_req, attachments)
+            .await
+    })
+    .await;
     let created = match created {
         Ok(result) => result,
         Err(e) => return Response::error(req.id, "internal", e.to_string()),
@@ -903,6 +973,97 @@ fn chat_get(req: Request, state: &State) -> Response {
     })
 }
 
+/// Envía un mensaje (y adjuntos opcionales, ADR-0026 §1) al chat general del proyecto;
+/// si todavía no existe el agente de chat, lo crea con ese primer mensaje.
+async fn chat_send(req: Request, state: &State) -> Response {
+    let p = &req.params;
+    let text = match p
+        .get("text")
+        .or_else(|| p.get("message"))
+        .and_then(Value::as_str)
+    {
+        Some(t) if !t.trim().is_empty() => t.to_string(),
+        _ => return Response::error(req.id, "invalid_params", "falta `text` o `message`"),
+    };
+    let project_root = project_root_param(p);
+    let raw_attachments = match crate::attachments::parse_param(p) {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
+    };
+    let attachments = match crate::attachments::ingest(
+        &raw_attachments,
+        Some(&project_root),
+        &state.writer,
+        &state.objects,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_attachment", e),
+    };
+    let existing = {
+        let root_str = project_root.display().to_string();
+        state.reader.lock().ok().and_then(|c| {
+            repo::project_by_root(&c, &root_str)
+                .ok()
+                .flatten()
+                .and_then(|pr| repo::chat_agent(&c, pr.id).ok().flatten())
+                .map(|a| a.id)
+        })
+    };
+    if let Some(agent_id) = existing {
+        return match state.runtime.deliver(agent_id, &text, attachments).await {
+            Ok(queued) => Response::ok(
+                req.id,
+                json!({ "ok": true, "queued": queued, "agent_id": agent_id.to_string() }),
+            ),
+            Err(e) => Response::error(req.id, "agent_error", e.0),
+        };
+    }
+    let execution = if let Some(model) = p.get("model").and_then(Value::as_str) {
+        crate::runtime::Execution::Exact(model.to_string())
+    } else if let Some(exact) = p.get("exact").and_then(Value::as_str) {
+        crate::runtime::Execution::Exact(exact.to_string())
+    } else if let Some(profile) = p.get("profile").and_then(Value::as_str) {
+        crate::runtime::Execution::Profile(profile.to_string())
+    } else {
+        crate::runtime::Execution::DecideLater
+    };
+    let create_req = crate::runtime::CreateAgent {
+        project_root,
+        title: text,
+        description: None,
+        execution,
+        failover: symphony_core::FailoverPolicy::Any,
+        context_mode: symphony_core::ContextMode::Balanced,
+        priority: 0,
+        chat: true,
+        depends_on: Vec::new(),
+        review: false,
+        plan_only: false,
+    };
+    let runtime = state.runtime.clone();
+    let created = tokio::spawn(async move {
+        runtime
+            .create_agent_with_attachments(create_req, attachments)
+            .await
+    })
+    .await;
+    match created {
+        Ok(Ok(c)) => Response::ok(
+            req.id,
+            json!({
+                "ok": true,
+                "agent_id": c.agent_id.to_string(),
+                "run_id": c.run.as_ref().map(|(r, _)| r.to_string()),
+                "state": c.state.as_str(),
+            }),
+        ),
+        Ok(Err(e)) => Response::error(req.id, e.code(), e.to_string()),
+        Err(e) => Response::error(req.id, "internal", e.to_string()),
+    }
+}
+
 /// Catálogo de skills y comandos de un proveedor (`anthropic` u `openai`) para el autocompletado
 /// del chat. Lee del disco: no crea sesiones ni gasta cuota.
 fn skills_list(req: &Request) -> Response {
@@ -926,6 +1087,34 @@ fn skills_list(req: &Request) -> Response {
     Response::ok(req.id.clone(), json!({ "skills": skills }))
 }
 
+/// `(RAM en MB, tokens)` de cada agente. La RAM es la suma de los picos de sus procesos abiertos
+/// (se muestrean cada 5 s): una cota por arriba, no la lectura del instante.
+fn agent_load(
+    c: &rusqlite::Connection,
+) -> rusqlite::Result<std::collections::HashMap<String, (i64, i64)>> {
+    let mut out = std::collections::HashMap::<String, (i64, i64)>::new();
+    let mut each = |sql: &str, put: fn(&mut (i64, i64), i64)| -> rusqlite::Result<()> {
+        let mut stmt = c.prepare(sql)?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (id, n) = row?;
+            put(out.entry(id).or_default(), n);
+        }
+        Ok(())
+    };
+    each(
+        "SELECT r.agent_id, COALESCE(SUM(p.peak_rss_bytes), 0) / 1048576
+         FROM processes p JOIN agent_runs r ON r.id = p.run_id
+         WHERE p.ended_at IS NULL AND r.ended_at IS NULL GROUP BY r.agent_id",
+        |v, n| v.0 = n,
+    )?;
+    each(
+        "SELECT r.agent_id, COALESCE(SUM(COALESCE(u.tokens_in, 0) + COALESCE(u.tokens_out, 0)), 0)
+         FROM usage_records u JOIN agent_runs r ON r.id = u.run_id GROUP BY r.agent_id",
+        |v, n| v.1 = n,
+    )?;
+    Ok(out)
+}
+
 fn agent_list(req: Request, state: &State) -> Response {
     let p = &req.params;
     let all = p.get("all").and_then(Value::as_bool).unwrap_or(false);
@@ -943,8 +1132,12 @@ fn agent_list(req: Request, state: &State) -> Response {
                 })
             })
         });
+    let load;
     let rows = match state.reader.lock() {
-        Ok(conn) => repo::list_agents_rows(&conn, project_id, all),
+        Ok(conn) => {
+            load = agent_load(&conn).unwrap_or_default();
+            repo::list_agents_rows(&conn, project_id, all)
+        }
         Err(_) => {
             return Response::error(req.id, "store_error", "lector de la base no disponible");
         }
@@ -954,8 +1147,15 @@ fn agent_list(req: Request, state: &State) -> Response {
             let list: Vec<Value> = agents
                 .into_iter()
                 .map(|a| {
+                    let (ram_mb, tokens) = load
+                        .get(&a.agent_id.to_string())
+                        .copied()
+                        .unwrap_or_default();
                     json!({
                         "agent_id": a.agent_id.to_string(),
+                        "ram_mb": ram_mb,
+                        "tokens": tokens,
+                        "queued": state.runtime.queued_texts(a.agent_id).len(),
                         "number": a.number,
                         "name": symphony_core::agent_name(a.number),
                         "state": a.state.as_str(),
@@ -1027,23 +1227,31 @@ async fn agent_send(req: Request, state: &State) -> Response {
         Some(t) => t,
         None => return Response::error(req.id, "invalid_params", "falta `text` o `message`"),
     };
-    // Con el executor vivo el mensaje entra por stdin; si el turno ya terminó, se
-    // retoma la sesión del CLI (P07.5.S1).
-    let sent = if state.runtime.is_live(agent_id) {
-        state
-            .runtime
-            .send_message(agent_id, text)
-            .await
-            .map(|()| json!({ "ok": true }))
-    } else {
-        state
-            .runtime
-            .continue_session(agent_id, text)
-            .await
-            .map(|run| json!({ "ok": true, "resumed": true, "run_id": run.to_string() }))
+    let raw_attachments = match crate::attachments::parse_param(&req.params) {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_params", e),
     };
-    match sent {
-        Ok(v) => Response::ok(req.id, v),
+    let base_dir = req
+        .params
+        .get("project_root")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    let attachments = match crate::attachments::ingest(
+        &raw_attachments,
+        base_dir.as_deref(),
+        &state.writer,
+        &state.objects,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return Response::error(req.id, "invalid_attachment", e),
+    };
+    // Con el executor vivo el mensaje entra por stdin o queda en cola; si el turno ya terminó,
+    // se retoma la sesión del CLI (P07.5.S1).
+    match state.runtime.deliver(agent_id, text, attachments).await {
+        Ok(queued) => Response::ok(req.id, json!({ "ok": true, "queued": queued })),
         Err(e) => Response::error(req.id, "agent_error", e.0),
     }
 }
@@ -1077,6 +1285,17 @@ async fn agent_stop(req: Request, state: &State) -> Response {
     };
     match state.runtime.stop(agent_id).await {
         Ok(()) => Response::ok(req.id, json!({ "ok": true, "state": "CANCELLED" })),
+        Err(e) => Response::error(req.id, "agent_error", e.0),
+    }
+}
+
+async fn agent_interrupt(req: Request, state: &State) -> Response {
+    let agent_id = match resolve_agent_id(state, &req.params) {
+        Ok(id) => id,
+        Err(e) => return Response::error(req.id, "agent_not_found", e),
+    };
+    match state.runtime.interrupt(agent_id).await {
+        Ok(()) => Response::ok(req.id, json!({ "ok": true, "state": "READY" })),
         Err(e) => Response::error(req.id, "agent_error", e.0),
     }
 }
@@ -1999,6 +2218,34 @@ fn usage_get(req: Request, state: &State) -> Response {
     }
 }
 
+/// Cuotas reales en vivo por proveedor (caché de 60 s, fallo silencioso a `unknown`, P22.A4).
+async fn usage_live(req: Request, state: &State) -> Response {
+    let providers: Vec<String> = req
+        .params
+        .get("providers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| {
+            crate::quotas::KNOWN_PROVIDERS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        });
+    let snapshots = state.runtime.refresh_quotas(providers).await;
+    let now_s = crate::quotas::now_secs();
+    let payload = match state.reader.lock() {
+        Ok(conn) => crate::quotas::list_to_ipc_json(&snapshots, Some(&conn), now_s),
+        Err(_) => crate::quotas::list_to_ipc_json(&snapshots, None, now_s),
+    };
+    Response::ok(req.id, payload)
+}
+
 fn usage_global(req: Request, state: &State) -> Response {
     let user_home = symphony_core::SymphonyHome::user_for(&state.home);
     match global_usage(user_home.root()) {
@@ -2143,13 +2390,37 @@ fn git_delete_branch(req: Request, state: &State) -> Response {
     }
 }
 
-fn providers_list(req: Request, state: &State) -> Response {
+async fn providers_list(req: Request, state: &State) -> Response {
+    let asked = |k: &str| req.params.get(k).and_then(Value::as_bool).unwrap_or(false);
+    // `refresh`: consulta la cuota real sin hacer esperar a quien la pide (la TUI usa una sola
+    // conexión y se quedaría congelada); la ve en la siguiente lista.
+    let (live, refresh) = (asked("live"), asked("refresh"));
+    if live || refresh {
+        let ready_ids: Vec<String> = state
+            .reader
+            .lock()
+            .ok()
+            .and_then(|c| repo::ready_providers(&c).ok())
+            .unwrap_or_default();
+        if !ready_ids.is_empty() {
+            let rt = state.runtime.clone();
+            let fetch = async move { rt.refresh_quotas(ready_ids).await };
+            if live {
+                let _ = fetch.await;
+            } else {
+                tokio::spawn(fetch);
+            }
+        }
+    }
     let cfg = state.bus.health_config();
-    let listed = state
-        .reader
-        .lock()
-        .ok()
-        .map(|c| crate::providers::list(&c, &cfg, now_ms()));
+    let fresh = state.runtime.fresh_quotas();
+    let now_s = crate::quotas::now_secs();
+    let listed = state.reader.lock().ok().map(|c| {
+        crate::providers::list(&c, &cfg, now_ms()).map(|mut v| {
+            crate::quotas::attach_to_providers(&mut v, &fresh, Some(&c), now_s);
+            v
+        })
+    });
     match listed {
         Some(Ok(v)) => Response::ok(req.id, json!({ "providers": v })),
         Some(Err(e)) => Response::error(req.id, "store_error", e.to_string()),
@@ -2249,6 +2520,89 @@ async fn hook_emit(req: Request, state: &State) -> Response {
         ),
         None => Response::ok(req.id, json!({ "decision": "allow", "events": n })),
     }
+}
+
+/// Turno para un comando del `shell` del harness (P23.B1). Los hooks ven esa herramienta como
+/// `mcp__…` y la clasifican como red, y varios CLIs ni siquiera tienen hooks: sin esto ningún
+/// `cargo test` del harness pasaba por la cola. El broker pide el turno antes de lanzar el
+/// comando y avisa con `op.end` al terminar; si muere, el slot caduca (`LEASE_MS`).
+async fn op_begin(req: Request, state: &State) -> Response {
+    use crate::scheduling::{Submitted, Waited, denial_text};
+    use symphony_core::AgentState;
+
+    let text = |k: &str| req.params.get(k).and_then(Value::as_str).unwrap_or("");
+    let (op, command) = (text("op").to_string(), text("command").to_string());
+    let class = symphony_scheduler::classify("shell", Some(&command));
+    let agent = text("agent_id").parse::<symphony_core::AgentId>().ok();
+    let (false, true, Some(agent)) = (op.is_empty(), class.is_heavy(), agent) else {
+        return Response::ok(req.id, json!({ "decision": "allow", "held": false }));
+    };
+    let known = state
+        .reader
+        .lock()
+        .ok()
+        .and_then(|c| repo::get_agent(&c, agent).ok());
+    let Some(known) = known else {
+        return Response::error(req.id, "unknown_agent", "el agente no existe");
+    };
+    let request = symphony_scheduler::Request {
+        id: op.clone(),
+        tag: op,
+        agent: agent.to_string(),
+        agent_label: format!("Agent #{}", known.number),
+        class,
+        priority: i32::try_from(known.priority).unwrap_or(0),
+        command: Some(command),
+        now_ms: now_ms(),
+    };
+    let queued = match state.scheduling.submit(request) {
+        Submitted::Run { held } => {
+            return Response::ok(req.id, json!({ "decision": "allow", "held": held }));
+        }
+        Submitted::Queued(q) => q,
+    };
+    let hold = state
+        .scheduling
+        .hold_for(req.params.get("provider").and_then(Value::as_str));
+    let why = symphony_scheduler::explain(&queued.reason);
+    let (scheduling, writer) = (state.scheduling.clone(), state.writer.clone());
+    // En su propia tarea, como en `gate_heavy_tool`: si el request vence, el estado del agente
+    // vuelve igual a RUNNING.
+    let waited = tokio::spawn(async move {
+        let set = |from: AgentState, to: AgentState, why: Option<String>| {
+            writer.write(Box::new(move |t| {
+                if repo::get_agent(t, agent).is_ok_and(|a| a.state == from) {
+                    let _ = repo::set_agent_state(t, agent, to, why.as_deref(), now_ms());
+                }
+                Ok(())
+            }))
+        };
+        let _ = set(AgentState::Running, AgentState::WaitingResource, Some(why)).await;
+        let outcome = scheduling.wait(queued, hold).await;
+        let _ = set(AgentState::WaitingResource, AgentState::Running, None).await;
+        outcome
+    })
+    .await;
+    match waited {
+        Ok(Waited::TimedOut { reason }) => Response::ok(
+            req.id,
+            json!({ "decision": "deny", "reason": denial_text(&reason, hold) }),
+        ),
+        Ok(Waited::Granted { .. }) => {
+            Response::ok(req.id, json!({ "decision": "allow", "held": true }))
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "la espera de op.begin terminó sin cierre");
+            Response::ok(req.id, json!({ "decision": "allow", "held": false }))
+        }
+    }
+}
+
+fn op_end(req: &Request, state: &State) -> Response {
+    if let Some(op) = req.params.get("op").and_then(Value::as_str) {
+        state.scheduling.release(op);
+    }
+    Response::ok(req.id.clone(), json!({ "ok": true }))
 }
 
 /// Decisión del scheduler sobre un `PreToolUse`: `None` deja correr; `Some(razón)` rechaza.
@@ -3392,5 +3746,24 @@ mod global_usage_tests {
                 .join("one/.symphony/symphony.db-journal")
                 .exists()
         );
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[test]
+    fn the_daemon_only_leaves_after_an_unbroken_quiet_stretch() {
+        let (t0, limit) = (Instant::now(), Duration::from_secs(600));
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut idle = Idle::default();
+        assert!(!idle.expired(true, at(0), limit));
+        assert!(!idle.expired(true, at(599), limit));
+        // Alguien se conectó: la cuenta vuelve a empezar.
+        assert!(!idle.expired(false, at(600), limit));
+        assert!(!idle.expired(true, at(700), limit));
+        assert!(!idle.expired(true, at(1299), limit));
+        assert!(idle.expired(true, at(1300), limit));
     }
 }

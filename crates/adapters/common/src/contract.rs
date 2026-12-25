@@ -89,6 +89,7 @@ pub fn check(adapter: &dyn ProviderAdapter, fixtures: &Fixtures) -> Vec<String> 
         model: "modelo-de-prueba".into(),
         prompt: "hola".into(),
         session_id: Some("00000000-0000-4000-8000-000000000000".into()),
+        attachments: Vec::new(),
         hook: None,
         env: vec![("SYMPHONY_AGENT_ID".into(), "agent-contract".into())],
     };

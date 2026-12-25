@@ -192,6 +192,19 @@ pub struct Inner {
     /// Agentes que cerraron su sesión en el tope de tareas y esperan la decisión de la TUI
     /// (compactar o permitir una sesión larga), enmienda ADR-0013 D2.
     pub(crate) awaiting_compact: Mutex<std::collections::HashSet<AgentId>>,
+    /// Los agentes que esperan RAM arrancan de uno en uno.
+    pub(crate) launch_turn: tokio::sync::Mutex<()>,
+    /// Mensajes para agentes ocupados cuyo CLI solo escucha entre turnos (SYM-05).
+    /// ponytail: en memoria; un mensaje en cola se pierde si el daemon se apaga antes del turno.
+    pub(crate) queued: Mutex<HashMap<AgentId, Vec<QueuedMessage>>>,
+    /// Caché de cuotas reales en memoria (TTL 60 s, P22.A4).
+    pub(crate) quotas: Arc<crate::quotas::QuotaCache>,
+}
+
+/// Un mensaje que espera a que termine el turno en curso.
+pub(crate) struct QueuedMessage {
+    pub(crate) text: String,
+    pub(crate) attachments: Vec<symphony_store::attachments::MessageAttachment>,
 }
 
 /// Persistencia del latido por defecto (producción).
@@ -268,6 +281,9 @@ impl Runtime {
                 batch_fill: tokio::sync::Mutex::new(()),
                 plan_done: Mutex::default(),
                 awaiting_compact: Mutex::default(),
+                launch_turn: tokio::sync::Mutex::new(()),
+                queued: Mutex::default(),
+                quotas: Arc::new(crate::quotas::QuotaCache::default()),
                 scheduling: std::sync::OnceLock::new(),
                 integration: tokio::sync::Mutex::new(()),
             }),
@@ -401,7 +417,32 @@ impl Runtime {
             .unwrap_or_else(|_| "@code".into())
     }
 
-    /// Evalúa a todos los modelos con el router (sin guardar nada).
+    /// Caché compartida de cuotas reales en memoria (TTL 60 s, P22.A4).
+    pub fn quotas(&self) -> &Arc<crate::quotas::QuotaCache> {
+        &self.quotas
+    }
+
+    /// Fotografías de cuota vigentes en memoria (sin E/S).
+    pub fn fresh_quotas(&self) -> HashMap<String, crate::quotas::QuotaSnapshot> {
+        self.quotas.fresh_all(crate::quotas::now_secs())
+    }
+
+    /// Consulta en vivo (con caché de 60 s y fuera del runtime async) las cuotas de `providers`.
+    pub async fn refresh_quotas(
+        &self,
+        providers: Vec<String>,
+    ) -> Vec<crate::quotas::QuotaSnapshot> {
+        let cache = self.quotas.clone();
+        tokio::task::spawn_blocking(move || {
+            let refs: Vec<&str> = providers.iter().map(String::as_str).collect();
+            cache.fetch_all(&refs, crate::quotas::now_secs())
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Evalúa a todos los modelos con el router (sin guardar nada), inyectando las cuotas reales
+    /// vigentes en caché si el llamador no pasó unas explícitas.
     pub(crate) fn evaluate(
         &self,
         conn: &rusqlite::Connection,
@@ -409,6 +450,14 @@ impl Runtime {
     ) -> Result<symphony_router::Decision, repo::RepoError> {
         let cfg = self.bus.health_config();
         let has_adapter = |p: &str| self.adapter(p).is_some();
+        if choose.quotas.is_empty() {
+            let fresh = self.fresh_quotas();
+            if !fresh.is_empty() {
+                let mut with_quotas = choose.clone();
+                with_quotas.quotas = fresh;
+                return crate::routing::choose(conn, &has_adapter, &cfg, now_ms(), &with_quotas);
+            }
+        }
         crate::routing::choose(conn, &has_adapter, &cfg, now_ms(), choose)
     }
 
@@ -524,6 +573,16 @@ impl Runtime {
 
     /// FLOW §6: task + agente + worktree + checkpoint inicial → run con el modelo exacto.
     pub async fn create_agent(&self, req: CreateAgent) -> Result<Created, CreateError> {
+        self.create_agent_with_attachments(req, Vec::new()).await
+    }
+
+    /// Como [`Self::create_agent`], con adjuntos ya validados y guardados en el object store
+    /// (P22.A3, ADR-0026 §1).
+    pub async fn create_agent_with_attachments(
+        &self,
+        req: CreateAgent,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<Created, CreateError> {
         let title = req.title.trim().to_string();
         if title.is_empty() {
             return Err(CreateError::EmptyTask);
@@ -626,6 +685,17 @@ impl Runtime {
         let root = req.project_root.clone();
         let (repo_root, base, branch_name) = tokio::task::spawn_blocking(move || {
             let r = Repo::discover(&root)?;
+            // Una carpeta que su repo ignora no saldría en el worktree (SYM-11).
+            if r.ignores(&root) {
+                return Err(GitError::Failed {
+                    args: "check-ignore".into(),
+                    code: "0".into(),
+                    stderr: format!(
+                        "el repo {} ignora esta carpeta y un agente no vería sus archivos; corre `git init` y un primer commit aquí",
+                        r.root().display()
+                    ),
+                });
+            }
             Ok::<_, GitError>((
                 r.root().to_path_buf(),
                 r.head_commit()?,
@@ -967,11 +1037,18 @@ impl Runtime {
                 cli_model: model.cli_model_id,
                 prompt,
                 resume_session: None,
+                attachments,
             };
             if let Err(reason) = self.launch(launch).await {
                 created.state = AgentState::Failed;
                 created.state_reason = Some(reason);
             }
+        } else if !attachments.is_empty() {
+            // Sin executor todavía (`DecideLater` o `WAITING_DEPENDENCY`): guardamos los adjuntos
+            // y su referencia al blob para que no se pierdan ni los borre el GC.
+            crate::attachments::persist(&self.writer, agent_id, None, now, &attachments)
+                .await
+                .map_err(CreateError::Store)?;
         }
         Ok(created)
     }
@@ -1198,6 +1275,82 @@ mod tests {
         });
         rt.watchdog_step(agent, run_b).await;
         assert!(responder.await.unwrap());
+        writer.shutdown();
+    }
+
+    #[tokio::test]
+    async fn evaluate_uses_cached_live_quotas_for_auto_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let writer = Writer::start(&home.join("symphony.db")).unwrap();
+        let bus = EventBus::new(writer.handle(), 16, ObjectStore::new(home.join("objects")));
+        let mut fake_claude = FakeAdapter::new(PathBuf::from("fake"), dir.path());
+        fake_claude.provider = "anthropic";
+        let mut fake_codex = FakeAdapter::new(PathBuf::from("fake"), dir.path());
+        fake_codex.provider = "openai";
+        let rt = Runtime::new_with_watchdog(
+            &home,
+            writer.handle(),
+            writer.reader().unwrap(),
+            bus,
+            vec![Arc::new(fake_claude), Arc::new(fake_codex)],
+            None,
+            WatchdogTiming {
+                heartbeat_every: Duration::from_secs(3600),
+                stale_after: Duration::from_secs(3600),
+            },
+        );
+        writer
+            .handle()
+            .write(Box::new(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO providers (id, display_name, cli_name, adapter_mode, setup_state) VALUES
+                         ('anthropic','Claude','claude','CLI','READY'),
+                         ('openai','Codex','codex','CLI','READY');
+                     INSERT INTO models (id, provider_id, cli_model_id, display_name, discovered_at) VALUES
+                         ('anthropic/claude-opus','anthropic','opus','Opus',0),
+                         ('openai/gpt-5.5','openai','gpt-5.5','GPT',0);",
+                )?;
+                crate::routing::bootstrap(tx)?;
+                Ok(())
+            }))
+            .await
+            .unwrap();
+
+        // Con Anthropic a 5 % restante en el caché, `evaluate` lo excluye y elige OpenAI.
+        rt.quotas().insert(crate::quotas::QuotaSnapshot {
+            provider: "anthropic".into(),
+            windows: vec![crate::quotas::QuotaWindow {
+                label: "5h".into(),
+                used_pct: 95.0,
+                resets_at: None,
+                group: None,
+            }],
+            fetched_at: crate::quotas::now_secs(),
+            source: crate::quotas::QuotaSource::Live,
+            exhausted: false,
+            exhausted_reason: None,
+        });
+
+        let conn = rt.reader.lock().unwrap();
+        let decision = rt
+            .evaluate(
+                &conn,
+                &crate::routing::Choose {
+                    profile: "@code".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(decision.selected.as_deref(), Some("openai/gpt-5.5"));
+        let opus = decision
+            .evaluated
+            .iter()
+            .find(|e| e.model_id == "anthropic/claude-opus")
+            .unwrap();
+        assert_eq!(opus.reject, Some(symphony_core::RejectReason::Exhausted));
+        drop(conn);
         writer.shutdown();
     }
 }

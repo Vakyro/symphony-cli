@@ -1,0 +1,2 @@
+Junie 26.12.1 (4289.3) (pid=2944): log file: C:\Users\user\.junie\logs\log-2026-12-09_204052-pid-2944.log
+No task found in the input JSON: CliInput(task=null, merge=null, rebase=null, codeReview=null, debug=null, orchestrated=null, sessionId=null)

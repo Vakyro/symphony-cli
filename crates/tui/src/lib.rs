@@ -6,16 +6,18 @@ pub mod app;
 pub mod branches;
 pub mod heatmap;
 pub mod io;
+pub mod markdown;
 pub mod markers;
 pub mod mascot;
 pub mod orchester;
 pub mod plan;
+pub mod preview;
 pub mod processes;
 pub mod theme;
 pub mod ui;
 
 use std::collections::VecDeque;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -26,6 +28,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
 use app::{App, Msg, SelectPhase};
+
+/// Lo más seguido que se releen los datos del daemon y que se mueve el indicador.
+const REFRESH_EVERY: Duration = Duration::from_millis(150);
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -209,8 +214,12 @@ where
             }
         }
     });
+    let tx_weak = tx.downgrade();
     drop(tx);
 
+    // Las vistas previas se leen en otro hilo: decodificar una foto no congela la pantalla. Es un
+    // emisor débil para no mantener vivo el canal cuando todo lo demás terminó.
+    let previews = tx_weak;
     let files = project_files(&cwd);
     let mut app = App::new(cwd);
     app.files = files;
@@ -221,6 +230,7 @@ where
         ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste);
     let result = async {
         let mut mouse_on = true;
+        let mut refreshed = Instant::now();
         let mut pending = app.start();
         loop {
             for call in pending.drain(..) {
@@ -232,6 +242,13 @@ where
                 return Ok(());
             }
             copy_pending(&mut app);
+            if let Some(path) = app.preview_request.take()
+                && let Some(tx) = previews.upgrade()
+            {
+                std::thread::spawn(move || {
+                    let _ = tx.blocking_send(Msg::Preview(Box::new(preview::load(path))));
+                });
+            }
             if app.mouse != mouse_on {
                 mouse_on = app.mouse;
                 let _ = if mouse_on {
@@ -259,9 +276,16 @@ where
                 app.copy = Some(text);
                 copy_pending(&mut app);
             }
+            // Un evento se refleja en cuanto se puede, sin esperar al tick de 1 s, pero a lo sumo
+            // cada `REFRESH_EVERY`: una ráfaga no se vuelve una ráfaga de consultas.
+            if app.wants_refresh() && refreshed.elapsed() >= REFRESH_EVERY {
+                refreshed = Instant::now();
+                pending = app.flush();
+                continue;
+            }
             // Mientras el agente trabaja se redibuja ~7 veces por segundo (el indicador gira).
-            let received = if app.animating() {
-                match tokio::time::timeout(Duration::from_millis(150), rx.recv()).await {
+            let received = if app.animating() || app.wants_refresh() {
+                match tokio::time::timeout(REFRESH_EVERY, rx.recv()).await {
                     Ok(m) => m,
                     Err(_) => {
                         app.frame = app.frame.wrapping_add(1);

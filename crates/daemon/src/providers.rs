@@ -9,7 +9,9 @@ use symphony_adapter_claude::ClaudeAdapter;
 use symphony_adapter_codex::CodexAdapter;
 use symphony_adapter_common::{AdapterError, ProviderAdapter};
 use symphony_adapter_copilot::CopilotAdapter;
+use symphony_adapter_junie::JunieAdapter;
 use symphony_adapter_kimi::KimiAdapter;
+use symphony_adapter_ollama::OllamaAdapter;
 use symphony_adapter_opencode::OpenCodeAdapter;
 use symphony_core::ProviderPermissions;
 use symphony_store::{StoreError, WriterHandle, repo};
@@ -37,6 +39,8 @@ pub fn builtin(p: &ProviderPermissions) -> Vec<Box<dyn ProviderAdapter>> {
             ..CopilotAdapter::default()
         }),
         Box::new(OpenCodeAdapter::default()),
+        Box::new(JunieAdapter),
+        Box::new(OllamaAdapter),
     ]
 }
 

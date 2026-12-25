@@ -28,6 +28,8 @@ symphony-adapter-common = { path = "../adapters/common" }
 symphony-adapter-copilot = { path = "../adapters/copilot" }
 symphony-adapter-kimi = { path = "../adapters/kimi" }
 symphony-adapter-opencode = { path = "../adapters/opencode" }
+symphony-adapter-junie = { path = "../adapters/junie" }
+symphony-adapter-ollama = { path = "../adapters/ollama" }
 symphony-context = { path = "../context" }
 symphony-decision = { path = "../decision" }
 symphony-router = { path = "../router" }

@@ -28,6 +28,7 @@ fn request(model: &str, session_id: Option<&str>) -> SpawnRequest {
         model: model.into(),
         prompt: "hola".into(),
         session_id: session_id.map(str::to_string),
+        attachments: Vec::new(),
         hook: None,
         env: vec![],
     }
@@ -300,4 +301,28 @@ fn internal_env_vars_are_not_passed_to_spec() {
     assert!(!spec.env.iter().any(|(k, _)| k == "SYMPHONY_MCP_EXTRA"));
     assert!(!spec.env.iter().any(|(k, _)| k == "SYMPHONY_PLUGIN_DIR"));
     assert!(spec.env.iter().any(|(k, _)| k == "SYMPHONY_AGENT_ID"));
+}
+
+#[test]
+fn attachments_use_default_framing_for_image_and_document() {
+    use symphony_core::Attachment;
+
+    let a = adapter();
+    let mut req = request("default", None);
+    req.attachments = vec![
+        Attachment::from_path("/tmp/foto.png"),
+        Attachment::from_path("/tmp/guia.pdf"),
+    ];
+    let spec = a.spawn_spec(&req).unwrap();
+    let args: Vec<String> = spec
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!args.iter().any(|x| x.contains("foto.png")));
+    assert!(!args.iter().any(|x| x.contains("guia.pdf")));
+
+    let framed = a.frame_attachments("analiza", &req.attachments);
+    assert!(framed.contains("foto.png (image/png)"), "{framed}");
+    assert!(framed.contains("guia.pdf (application/pdf)"), "{framed}");
 }

@@ -101,3 +101,39 @@ fn usage_without_runs_says_so() {
         "{out}"
     );
 }
+
+#[test]
+fn usage_live_lists_providers_without_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let home = dir.path().join("h");
+    let daemon = DaemonGuard::new(&home);
+    let out = Command::new(env!("CARGO_BIN_EXE_symphony"))
+        .args(["usage", "--live"])
+        .env("SYMPHONY_HOME", &home)
+        .env("SYMPHONYD", symphonyd())
+        .env("SYMPHONY_NO_LIVE_QUOTAS", "1")
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert!(daemon.stop().unwrap().status.success());
+    assert!(
+        out.status.success(),
+        "usage --live falló: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("PROVEEDOR") && stdout.contains("RESET (LOCAL)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Claude") && stdout.contains("desconocida"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Ollama") && stdout.contains("sin cuota"),
+        "{stdout}"
+    );
+}

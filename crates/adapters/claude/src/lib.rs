@@ -6,6 +6,10 @@
 //! - **Nunca `--bare`**: no usa el login de la suscripción.
 //! - Fuentes: los hooks mandan en herramientas y turnos; el stream aporta la sesión,
 //!   el texto, los reintentos de API y la cuota. Así nada se cuenta dos veces.
+//! - Adjuntos (ADR-0026 §1): Claude Code no tiene flag CLI para archivos locales (`--file` es solo
+//!   para Anthropic Files API). Se usa el formato `@ruta` (con comillas si hay espacios) en
+//!   `frame_attachments`, que funciona tanto en `spawn`/`resume` como en mensajes a media tarea
+//!   sobre `--input-format stream-json` sin incrustar base64 en el stream.
 //! - Symphony no lee credenciales: el login es cosa del CLI.
 
 use std::path::{Path, PathBuf};
@@ -18,7 +22,7 @@ use symphony_adapter_common::{
     ProviderAdapter, ProviderError, QuotaSnapshot, ResumeRequest, SpawnRequest, has_token,
     parse_retry_after_ms,
 };
-use symphony_core::FailureType;
+use symphony_core::{Attachment, FailureType};
 
 /// Eventos de hook que Symphony escucha.
 const HOOK_EVENTS: [&str; 8] = [
@@ -95,6 +99,15 @@ pub fn hook_settings(hook: &HookCommand) -> Value {
         .map(|e| ((*e).to_string(), handler.clone()))
         .collect();
     json!({ "hooks": hooks })
+}
+
+fn format_at_ref(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if raw.chars().any(char::is_whitespace) {
+        format!("@\"{raw}\"")
+    } else {
+        format!("@{raw}")
+    }
 }
 
 fn user_message(text: &str) -> Vec<u8> {
@@ -283,6 +296,19 @@ impl ProviderAdapter for ClaudeAdapter {
         Ok(self
             .base_spec(&req.spawn)?
             .args(["--resume", &req.cli_session_id]))
+    }
+
+    /// Claude Code recibe los adjuntos como menciones `@ruta` en el prompt (ADR-0026 §1),
+    /// compatible con `spawn`, `resume` y mensajes a media tarea sobre `stream-json`.
+    fn frame_attachments(&self, prompt: &str, attachments: &[Attachment]) -> String {
+        if attachments.is_empty() {
+            return prompt.to_string();
+        }
+        let mut out = format!("{prompt}\n\nArchivos adjuntos:");
+        for a in attachments {
+            out.push_str(&format!("\n- {} ({})", format_at_ref(&a.path), a.mime));
+        }
+        out
     }
 
     fn encode_prompt(&self, prompt: &str) -> Vec<u8> {

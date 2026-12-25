@@ -49,6 +49,28 @@ pub fn read_plan(worktree: &Path, task: TaskId, min_tasks: usize) -> Option<Plan
     }
 }
 
+/// Vuelve a dejar pendientes las tareas marcadas `- [!]`. Sin esto, un agente reanudado se
+/// detenía otra vez con el mismo motivo aunque ya hubiera resuelto el bloqueo (SYM-02).
+pub fn reopen_failed(worktree: &Path, task: TaskId) {
+    let path = plan_file(worktree, task);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let open: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("- [!]") {
+                l.replacen("- [!]", "- [ ]", 1)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if let Err(e) = std::fs::write(&path, open.join("\n") + "\n") {
+        tracing::warn!(path = %path.display(), error = %e, "no se pudo reabrir el plan");
+    }
+}
+
 /// Lo que separa la tarea de las reglas del plan en el primer prompt.
 const INSTRUCTIONS_MARK: &str = "\n\n---\nInstrucciones de Symphony (plan por fases):\n";
 
@@ -436,7 +458,7 @@ impl Runtime {
 
     /// Una tarea del plan quedó fallida: el agente se detiene y lo reporta (ADR-0011 §6).
     async fn stop_on_failed_plan(&self, l: &Launch, index: usize, plan: &Plan) {
-        let reason = failure_reason(plan, index);
+        let reason = failure_reason(plan, index) + &self.work_left(l).await;
         self.record_plan_summary(l.agent_id, Some(l.run_id), plan)
             .await;
         self.clear_plan_done(l.run_id);
@@ -480,8 +502,9 @@ impl Runtime {
 
     /// Cierra el run de la fase terminada (`PHASE_DONE`, `HANDED_OFF`) y abre el siguiente
     /// con el mismo proveedor y modelo, o deja al agente listo si se pidió confirmación.
-    /// Si la sesión llegó al tope de tareas (`compact_every_tasks`), el agente queda listo
-    /// esperando la decisión de la TUI: compactar o permitir una sesión larga (P18.S3).
+    /// Si la sesión llegó al tope de tareas (`compact_every_tasks`), con `phase_start = "ask"`
+    /// el agente espera la decisión de la TUI (P18.S3); con `auto` sigue solo, en una sesión
+    /// nueva con el handoff completo (ADR-0027 §3).
     async fn close_phase_and_continue(
         &self,
         l: &Launch,
@@ -500,10 +523,10 @@ impl Runtime {
         let done_session = self.done_since(run, plan);
         let due = self.compact_due(run, plan, cfg);
         self.clear_plan_done(l.run_id);
-        let asks = due || asks_before_phase(cfg);
+        let asks = asks_before_phase(cfg);
         let phase_title = plan.phases[index].title.clone();
         let compact_every = cfg.compact_every_tasks;
-        self.set_awaiting_compact(agent, due);
+        self.set_awaiting_compact(agent, due && asks);
         self.writer
             .write(Box::new(move |t| {
                 let now = now_ms();
@@ -540,7 +563,7 @@ impl Runtime {
         if asks {
             return Ok(());
         }
-        self.start_phase_run(l.agent_id, Some(l.run_id), index, plan, &l.model_id, false)
+        self.start_phase_run(l.agent_id, Some(l.run_id), index, plan, &l.model_id, due)
             .await
     }
 
@@ -676,6 +699,7 @@ impl Runtime {
             cli_model: model.cli_model_id,
             prompt: command.to_string(),
             resume_session: Some(session),
+            attachments: Vec::new(),
         };
         self.launch(launch)
             .await

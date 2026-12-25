@@ -56,6 +56,17 @@ pub fn spawn(runtime: Runtime, shutdown: CancellationToken) -> tokio::task::Join
                 }
             }
         });
+        let (rt, stop) = (runtime.clone(), shutdown.clone());
+        tokio::spawn(async move {
+            let mut retry = tokio::time::interval(std::time::Duration::from_secs(60));
+            retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => break,
+                    _ = retry.tick() => rt.retry_waiting_providers().await,
+                }
+            }
+        });
     }
     tokio::spawn(async move {
         loop {
@@ -63,6 +74,13 @@ pub fn spawn(runtime: Runtime, shutdown: CancellationToken) -> tokio::task::Join
                 () = shutdown.cancelled() => break,
                 change = changes.recv() => match change {
                     Ok(c) => {
+                        // Un mensaje en cola abre otro turno: el agente todavía no terminó.
+                        if matches!(c.to, AgentState::Ready | AgentState::Completed)
+                            && let Ok(agent) = c.agent_id.parse::<AgentId>()
+                            && runtime.deliver_queued(agent).await
+                        {
+                            continue;
+                        }
                         let outcome = match c.to {
                             AgentState::Completed => Finished::Done,
                             AgentState::Failed => Finished::Failed,
