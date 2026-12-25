@@ -1297,6 +1297,15 @@ fn chat(app: &App, f: &mut Frame, area: Rect) {
             lines.extend(partial_lines(&v.partial, inner_w));
         }
     }
+    for q in view
+        .and_then(|v| v.inspect["agent"]["queued"].as_array())
+        .into_iter()
+        .flatten()
+    {
+        for l in wrap(&format!("en cola › {}", text(q)), inner_w) {
+            lines.push(Line::from(dim(l)));
+        }
+    }
     if lines.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(bold("¿Qué hacemos?")));
@@ -1436,11 +1445,31 @@ fn agents_sidebar(app: &App, f: &mut Frame, area: Rect) {
             "    {}",
             truncate(&text(&a["task_title"]), width.saturating_sub(4))
         ))));
-        if state == "FAILED" {
-            lines.push(Line::from(colored(
-                "    falló: /agente para ver",
-                state_color(&state),
-            )));
+        let (ram, tokens) = (
+            a["ram_mb"].as_i64().unwrap_or(0),
+            a["tokens"].as_i64().unwrap_or(0),
+        );
+        let mut load = Vec::new();
+        if ram > 0 {
+            load.push(format!("{ram} MB"));
+        }
+        if tokens > 0 {
+            load.push(format!("{} tokens", tokens_text(tokens)));
+        }
+        if !load.is_empty() {
+            lines.push(Line::from(dim(format!("    {}", load.join(" · ")))));
+        }
+        let note = match state.as_str() {
+            "FAILED" if text(&a["state_reason"]).contains("trabajo guardado") => {
+                "    se detuvo; dejó trabajo"
+            }
+            "FAILED" => "    falló: ^O para ver",
+            "WAITING_RESOURCE" => "    espera recursos",
+            "WAITING_PROVIDER" => "    espera proveedor",
+            _ => "",
+        };
+        if !note.is_empty() {
+            lines.push(Line::from(colored(note, state_color(&state))));
         }
     }
     let mut foot = Vec::new();

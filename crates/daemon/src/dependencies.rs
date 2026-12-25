@@ -74,6 +74,13 @@ pub fn spawn(runtime: Runtime, shutdown: CancellationToken) -> tokio::task::Join
                 () = shutdown.cancelled() => break,
                 change = changes.recv() => match change {
                     Ok(c) => {
+                        // Un mensaje en cola abre otro turno: el agente todavía no terminó.
+                        if matches!(c.to, AgentState::Ready | AgentState::Completed)
+                            && let Ok(agent) = c.agent_id.parse::<AgentId>()
+                            && runtime.deliver_queued(agent).await
+                        {
+                            continue;
+                        }
                         let outcome = match c.to {
                             AgentState::Completed => Finished::Done,
                             AgentState::Failed => Finished::Failed,

@@ -1661,7 +1661,11 @@ impl App {
                 return self.refresh();
             }
             Req::Send => {
-                self.info("Mensaje enviado.");
+                self.info(if v["queued"] == true {
+                    "En cola: entra en cuanto termine este turno (Esc lo adelanta)."
+                } else {
+                    "Mensaje enviado."
+                });
                 return self.refresh();
             }
             Req::Attach => {
@@ -2638,11 +2642,11 @@ impl App {
             "new" | "nuevo" | "spawn" => self.new_agent(),
             "providers" | "proveedores" => {
                 let mut calls = self.go(Screen::Providers);
-                // Lo guardado se ve ya; la cuota real (tarda unos segundos) lo reemplaza.
+                // Lo guardado se ve ya; la cuota real llega sola en la siguiente lectura.
                 calls.push(call(
                     Req::Providers,
                     "providers.list",
-                    json!({ "live": true }),
+                    json!({ "refresh": true }),
                 ));
                 calls
             }

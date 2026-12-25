@@ -38,6 +38,40 @@ const CPU_ALIVE_MS: u64 = 200;
 /// de una hora cae aquí. Configurable si alguien lo necesita.
 const CPU_BEAT_MAX_SILENCE: Duration = Duration::from_secs(60 * 60);
 
+/// Lo más que un agente espera a que baje la RAM antes de arrancar igual.
+const RAM_MAX_WAIT: Duration = Duration::from_secs(10 * 60);
+/// Cada cuánto se vuelve a mirar (la RAM se muestrea cada 5 s).
+const RAM_POLL: Duration = Duration::from_secs(6);
+
+/// Un worktree nace sin `node_modules`: decirlo ahorra la primera verificación fallida (SYM-04).
+/// Lo instala el agente con su `shell`, así pasa por la cola de comandos pesados.
+/// ponytail: solo Node en la raíz; otros proyectos usan `[worktree] prepare` de `project.toml`.
+fn missing_deps_hint(worktree: &Path) -> Option<String> {
+    if worktree.join("node_modules").exists() {
+        return None;
+    }
+    let command = [
+        (
+            "pnpm-lock.yaml",
+            "pnpm install --frozen-lockfile --prefer-offline",
+        ),
+        ("bun.lock", "bun install --frozen-lockfile"),
+        ("bun.lockb", "bun install --frozen-lockfile"),
+        ("yarn.lock", "yarn install --frozen-lockfile"),
+        (
+            "package-lock.json",
+            "npm ci --prefer-offline --no-audit --no-fund",
+        ),
+    ]
+    .into_iter()
+    .find(|(lock, _)| worktree.join(lock).is_file())?
+    .1;
+    Some(format!(
+        "\n\n(Este worktree es nuevo y no tiene `node_modules`. Antes de compilar o probar corre \
+         `{command}`.)"
+    ))
+}
+
 /// Límites del SO según `[performance]` del `config.toml` (se relee en cada lanzamiento).
 pub(crate) fn os_limits(home: &Path) -> symphony_process::Limits {
     let limits = symphony_core::load_or_create(&symphony_core::SymphonyHome::user_for(home))
@@ -283,7 +317,59 @@ impl Runtime {
         &self,
         l: Launch,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(self.launch_inner(l))
+        Box::pin(async move {
+            if !self.must_wait_for_ram(&l) {
+                return self.launch_inner(l).await;
+            }
+            let rt = self.clone();
+            self.pumps
+                .spawn(async move { rt.launch_when_ram_allows(l).await });
+            Ok(())
+        })
+    }
+
+    /// Con la RAM por encima del techo del perfil no se suma otro agente. El chat arranca siempre
+    /// (alguien está esperando su respuesta) y también el único agente: nadie más va a soltar RAM.
+    fn must_wait_for_ram(&self, l: &Launch) -> bool {
+        self.scheduling.get().is_some_and(|s| s.ram_is_short())
+            && self.live.lock().is_ok_and(|live| !live.is_empty())
+            && !self.task_is_chat(l.task_id)
+    }
+
+    /// Espera su turno en `WAITING_RESOURCE` y arranca cuando baja la RAM o tras
+    /// [`RAM_MAX_WAIT`]. De uno en uno: el siguiente ve la RAM que tomó el anterior.
+    async fn launch_when_ram_allows(&self, l: Launch) {
+        let agent = l.agent_id;
+        let set = |from: AgentState, to: AgentState, why: Option<&'static str>| {
+            self.writer.write(Box::new(move |t| {
+                if repo::get_agent(t, agent)?.state == from {
+                    repo::set_agent_state(t, agent, to, why, now_ms())?;
+                }
+                Ok(())
+            }))
+        };
+        let why = "falta RAM para otro agente: arranca solo cuando baje";
+        let _ = set(AgentState::Running, AgentState::WaitingResource, Some(why)).await;
+        let _turn = self.launch_turn.lock().await;
+        let started = std::time::Instant::now();
+        loop {
+            // La espera no es silencio: el watchdog no debe darlo por colgado.
+            self.beat(l.run_id);
+            let waiting = self
+                .read_op(|c| repo::get_agent(c, agent))
+                .is_ok_and(|a| a.state == AgentState::WaitingResource);
+            if !waiting {
+                return; // Lo detuvieron o lo cambiaron mientras esperaba.
+            }
+            if started.elapsed() >= RAM_MAX_WAIT || !self.must_wait_for_ram(&l) {
+                break;
+            }
+            tokio::time::sleep(RAM_POLL).await;
+        }
+        let _ = set(AgentState::WaitingResource, AgentState::Running, None).await;
+        if self.launch_inner(l).await.is_ok() {
+            tokio::time::sleep(RAM_POLL).await;
+        }
     }
 
     /// Skills y servidores MCP compartidos para este run (P09.S9): deja al día su índice y
@@ -433,7 +519,7 @@ impl Runtime {
     async fn launch_inner(&self, l: Launch) -> Result<(), String> {
         self.refresh_graph(&l.worktree, Some(l.project_id.to_string()));
         let prompt = with_graph_context(&l.prompt, l.resume_session.is_some(), || {
-            self.graph_context(&l.worktree)
+            self.graph_context(&l.worktree) + &missing_deps_hint(&l.worktree).unwrap_or_default()
         });
         let main_workspace = self.watch_main_workspace(l.project_id).await;
         let mut env = vec![
@@ -485,8 +571,7 @@ impl Runtime {
                 ));
             }
         }
-        env.extend(crate::gc::cargo_env(&self.home, &l.worktree));
-        env.extend(crate::gc::jobs_env(&self.home));
+        env.extend(self.build_env(&l.worktree));
         env.extend(self.shared_env(&l).await);
         let expanded_attachments = crate::attachments::expand(&l.attachments);
         let spawn_req = SpawnRequest {
@@ -1079,10 +1164,41 @@ impl Runtime {
         }
     }
 
+    /// « · trabajo guardado: 3 commits y cambios sin commitear en `symphony/allegro`», o vacío si
+    /// no dejó nada. Un `FAILED` con trabajo hecho no es lo mismo que uno que no arrancó.
+    pub(crate) async fn work_left(&self, l: &Launch) -> String {
+        let Ok(wt) = self.read_op(|c| {
+            let agent = repo::get_agent(c, l.agent_id)?;
+            agent
+                .worktree_id
+                .map(|w| repo::get_worktree(c, w))
+                .transpose()
+        }) else {
+            return String::new();
+        };
+        let Some(wt) = wt else { return String::new() };
+        tokio::task::spawn_blocking(move || {
+            let repo = Repo::at(&wt.path);
+            let commits = repo.commits_ahead(&wt.base_ref, "HEAD").unwrap_or(0);
+            let dirty = !repo.has_no_work().unwrap_or(true);
+            let what = match (commits, dirty) {
+                (0, false) => return String::new(),
+                (0, true) => "cambios sin commitear".to_string(),
+                (1, false) => "1 commit".to_string(),
+                (n, false) => format!("{n} commits"),
+                (1, true) => "1 commit y cambios sin commitear".to_string(),
+                (n, true) => format!("{n} commits y cambios sin commitear"),
+            };
+            format!(" · trabajo guardado: {what} en `{}`", wt.branch)
+        })
+        .await
+        .unwrap_or_default()
+    }
+
     /// Run `FAILED/CRASH`, agente `FAILED` con razón y recovery item `EXECUTOR_EXITED`.
     async fn finish_failed(&self, l: &Launch, status: RunStatus, code: Option<i32>, reason: &str) {
-        let (project, agent, run, reason) =
-            (l.project_id, l.agent_id, l.run_id, reason.to_string());
+        let reason = reason.to_string() + &self.work_left(l).await;
+        let (project, agent, run) = (l.project_id, l.agent_id, l.run_id);
         let health_cfg = self.bus.health_config();
         let result = self
             .writer
@@ -1444,6 +1560,12 @@ impl Runtime {
             .ok_or_else(|| AgentOpError(format!("no hay adapter para `{}`", model.provider_id)))?;
         // Que el checkpoint incluya todo lo que llegó hasta ahora.
         self.bus.checkpoints_idle().await;
+        if agent.state == AgentState::Failed
+            && let Some(wt) = agent.worktree_id
+            && let Ok(wt) = self.read_op(|c| repo::get_worktree(c, wt))
+        {
+            crate::plan::reopen_failed(Path::new(&wt.path), agent.task_id);
+        }
         let (prompt, handoff, change_row, separator) = match from_run {
             Some(from) => {
                 let h = self
@@ -2071,6 +2193,100 @@ impl Runtime {
         Ok(())
     }
 
+    /// Entrega `text` ahora si se puede (por stdin o abriendo otro turno) y, si el agente está
+    /// ocupado y su CLI no escucha a mitad de turno, lo deja en cola. `true` = quedó en cola.
+    pub async fn deliver(
+        &self,
+        agent: AgentId,
+        text: &str,
+        attachments: Vec<symphony_store::attachments::MessageAttachment>,
+    ) -> Result<bool, AgentOpError> {
+        let live = self.live_parts(agent).ok();
+        let busy = live.is_some()
+            || self.read_op(|c| repo::get_agent(c, agent)).is_ok_and(|a| {
+                matches!(
+                    a.state,
+                    AgentState::Running
+                        | AgentState::Testing
+                        | AgentState::WaitingResource
+                        | AgentState::WaitingProvider
+                )
+            });
+        if !busy {
+            self.continue_session_with_attachments(agent, text, attachments)
+                .await?;
+            return Ok(false);
+        }
+        let listens = live.is_some_and(|(a, _, _)| a.encode_user_message(text).is_some());
+        if listens {
+            self.send_message_with_attachments(agent, text, attachments)
+                .await?;
+            return Ok(false);
+        }
+        if let Ok(mut q) = self.queued.lock() {
+            q.entry(agent)
+                .or_default()
+                .push(crate::runtime::QueuedMessage {
+                    text: text.to_string(),
+                    attachments,
+                });
+        }
+        // El turno pudo terminar justo antes de encolar: nadie más avisaría.
+        Ok(!self.deliver_queued(agent).await)
+    }
+
+    /// Los textos en cola de un agente, para mostrarlos.
+    pub fn queued_texts(&self, agent: AgentId) -> Vec<String> {
+        self.queued
+            .lock()
+            .ok()
+            .and_then(|q| {
+                q.get(&agent)
+                    .map(|v| v.iter().map(|m| m.text.clone()).collect())
+            })
+            .unwrap_or_default()
+    }
+
+    /// Si el agente ya puede recibir mensajes, le manda en un solo turno todo lo que tenía en
+    /// cola. `true` si abrió ese turno.
+    pub async fn deliver_queued(&self, agent: AgentId) -> bool {
+        let ready = !self.is_live(agent)
+            && self
+                .read_op(|c| repo::get_agent(c, agent))
+                .is_ok_and(|a| matches!(a.state, AgentState::Ready | AgentState::Completed));
+        if !ready {
+            return false;
+        }
+        let Some(mut messages) = self.queued.lock().ok().and_then(|mut q| q.remove(&agent)) else {
+            return false;
+        };
+        let text = messages
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let attachments = messages
+            .iter_mut()
+            .flat_map(|m| std::mem::take(&mut m.attachments))
+            .collect();
+        match self
+            .continue_session_with_attachments(agent, &text, attachments)
+            .await
+        {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(%agent, error = %e.0, "no se pudo entregar el mensaje en cola");
+                // Nada se pierde en silencio: vuelve a la cola, donde se sigue viendo.
+                if let Ok(mut q) = self.queued.lock() {
+                    let late = q.remove(&agent).unwrap_or_default();
+                    messages.extend(late);
+                    q.insert(agent, messages);
+                }
+                false
+            }
+        }
+    }
+
     /// Política por umbral (P07.5.S6, apagada por defecto): si el último turno del chat
     /// usó tanto contexto como el umbral y hay otro executor elegible, el próximo mensaje
     /// va a ese otro con handoff en vez de reanudar la sesión del CLI.
@@ -2636,6 +2852,7 @@ impl Runtime {
                 "priority": agent.priority,
                 "is_live": is_live,
                 "awaits_compact": self.awaits_compact(agent_id),
+                "queued": self.queued_texts(agent_id),
             },
             "task": {
                 "id": task.id.to_string(),

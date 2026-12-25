@@ -81,6 +81,37 @@ fn load(
     Ok(db::get_health(conn, provider, model)?.unwrap_or_else(|| Health::unknown(now)))
 }
 
+/// La bolsa de cuota a la que pertenece un modelo cuando su proveedor tiene varias: OpenCode
+/// reúne cuentas distintas (los gratis de Zen, Go, GitHub Copilot…) y Antigravity separa Gemini de
+/// Claude/GPT. `None` = una sola cuota para todo el proveedor.
+fn quota_pool<'a>(provider: &str, model_id: &'a str) -> Option<&'a str> {
+    let name = model_id.split_once('/').map_or(model_id, |(_, m)| m);
+    match provider {
+        "opencode" => Some(name.split_once(':').map_or("zen", |(account, _)| account)),
+        "google" => Some(if name.contains("gemini") {
+            "gemini"
+        } else {
+            "claude-gpt"
+        }),
+        _ => None,
+    }
+}
+
+/// Los modelos que comparten la cuota que se agotó; vacío si es la de todo el proveedor.
+fn pool_models(conn: &Connection, provider: &str, model: &str) -> Result<Vec<String>, RepoError> {
+    let Some(pool) = quota_pool(provider, model) else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare("SELECT id FROM models WHERE provider_id = ?1")?;
+    let ids = stmt
+        .query_map([provider], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ids
+        .into_iter()
+        .filter(|id| quota_pool(provider, id) == Some(pool))
+        .collect())
+}
+
 /// Un error del proveedor: actualiza su salud (y la del modelo si el límite es del modelo).
 pub fn on_failure(
     conn: &Connection,
@@ -112,6 +143,22 @@ pub fn on_failure(
         reset_at: err.resets_at.map(epoch_ms),
         recent_same: recent,
     };
+    // Se agotó una bolsa de cuota, no el proveedor: los demás modelos siguen sirviendo.
+    let quota = matches!(
+        err.failure_type,
+        FailureType::DailyQuota | FailureType::WeeklyQuota | FailureType::AccountLimit
+    );
+    let pool = match model {
+        Some(m) if quota => pool_models(conn, provider, m)?,
+        _ => Vec::new(),
+    };
+    if !pool.is_empty() {
+        for id in &pool {
+            let next = load(conn, provider, Some(id), now)?.apply(&event, now);
+            db::put_health(conn, provider, Some(id), &next)?;
+        }
+        return Ok(());
+    }
     let next = load(conn, provider, scope, now)?.apply(&event, now);
     db::put_health(conn, provider, scope, &next)
 }

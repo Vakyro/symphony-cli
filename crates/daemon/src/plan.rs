@@ -49,6 +49,28 @@ pub fn read_plan(worktree: &Path, task: TaskId, min_tasks: usize) -> Option<Plan
     }
 }
 
+/// Vuelve a dejar pendientes las tareas marcadas `- [!]`. Sin esto, un agente reanudado se
+/// detenía otra vez con el mismo motivo aunque ya hubiera resuelto el bloqueo (SYM-02).
+pub fn reopen_failed(worktree: &Path, task: TaskId) {
+    let path = plan_file(worktree, task);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let open: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("- [!]") {
+                l.replacen("- [!]", "- [ ]", 1)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if let Err(e) = std::fs::write(&path, open.join("\n") + "\n") {
+        tracing::warn!(path = %path.display(), error = %e, "no se pudo reabrir el plan");
+    }
+}
+
 /// Lo que separa la tarea de las reglas del plan en el primer prompt.
 const INSTRUCTIONS_MARK: &str = "\n\n---\nInstrucciones de Symphony (plan por fases):\n";
 
@@ -436,7 +458,7 @@ impl Runtime {
 
     /// Una tarea del plan quedó fallida: el agente se detiene y lo reporta (ADR-0011 §6).
     async fn stop_on_failed_plan(&self, l: &Launch, index: usize, plan: &Plan) {
-        let reason = failure_reason(plan, index);
+        let reason = failure_reason(plan, index) + &self.work_left(l).await;
         self.record_plan_summary(l.agent_id, Some(l.run_id), plan)
             .await;
         self.clear_plan_done(l.run_id);

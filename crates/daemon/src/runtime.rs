@@ -192,8 +192,19 @@ pub struct Inner {
     /// Agentes que cerraron su sesión en el tope de tareas y esperan la decisión de la TUI
     /// (compactar o permitir una sesión larga), enmienda ADR-0013 D2.
     pub(crate) awaiting_compact: Mutex<std::collections::HashSet<AgentId>>,
+    /// Los agentes que esperan RAM arrancan de uno en uno.
+    pub(crate) launch_turn: tokio::sync::Mutex<()>,
+    /// Mensajes para agentes ocupados cuyo CLI solo escucha entre turnos (SYM-05).
+    /// ponytail: en memoria; un mensaje en cola se pierde si el daemon se apaga antes del turno.
+    pub(crate) queued: Mutex<HashMap<AgentId, Vec<QueuedMessage>>>,
     /// Caché de cuotas reales en memoria (TTL 60 s, P22.A4).
     pub(crate) quotas: Arc<crate::quotas::QuotaCache>,
+}
+
+/// Un mensaje que espera a que termine el turno en curso.
+pub(crate) struct QueuedMessage {
+    pub(crate) text: String,
+    pub(crate) attachments: Vec<symphony_store::attachments::MessageAttachment>,
 }
 
 /// Persistencia del latido por defecto (producción).
@@ -270,6 +281,8 @@ impl Runtime {
                 batch_fill: tokio::sync::Mutex::new(()),
                 plan_done: Mutex::default(),
                 awaiting_compact: Mutex::default(),
+                launch_turn: tokio::sync::Mutex::new(()),
+                queued: Mutex::default(),
                 quotas: Arc::new(crate::quotas::QuotaCache::default()),
                 scheduling: std::sync::OnceLock::new(),
                 integration: tokio::sync::Mutex::new(()),
@@ -672,6 +685,17 @@ impl Runtime {
         let root = req.project_root.clone();
         let (repo_root, base, branch_name) = tokio::task::spawn_blocking(move || {
             let r = Repo::discover(&root)?;
+            // Una carpeta que su repo ignora no saldría en el worktree (SYM-11).
+            if r.ignores(&root) {
+                return Err(GitError::Failed {
+                    args: "check-ignore".into(),
+                    code: "0".into(),
+                    stderr: format!(
+                        "el repo {} ignora esta carpeta y un agente no vería sus archivos; corre `git init` y un primer commit aquí",
+                        r.root().display()
+                    ),
+                });
+            }
             Ok::<_, GitError>((
                 r.root().to_path_buf(),
                 r.head_commit()?,

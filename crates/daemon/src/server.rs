@@ -43,6 +43,11 @@ fn request_deadline(state: &State, req: &Request) -> Duration {
         let provider = req.params.get("provider").and_then(Value::as_str);
         return state.scheduling.hold_for(provider) + HOOK_TIMEOUT_MARGIN;
     }
+    // Crear un agente corre `[worktree] prepare` (un `pnpm install` tarda minutos): cortarlo a
+    // medias dejaba un worktree huérfano.
+    if matches!(req.method.as_str(), "agent.create" | "agent.spawn") {
+        return Duration::from_secs(30 * 60);
+    }
     if req.method == "usage.live"
         || (matches!(req.method.as_str(), "providers.list" | "providers.refresh")
             && req
@@ -978,28 +983,11 @@ async fn chat_send(req: Request, state: &State) -> Response {
         })
     };
     if let Some(agent_id) = existing {
-        let sent = if state.runtime.is_live(agent_id) {
-            state
-                .runtime
-                .send_message_with_attachments(agent_id, &text, attachments)
-                .await
-                .map(|()| json!({ "ok": true, "agent_id": agent_id.to_string() }))
-        } else {
-            state
-                .runtime
-                .continue_session_with_attachments(agent_id, &text, attachments)
-                .await
-                .map(|run| {
-                    json!({
-                        "ok": true,
-                        "resumed": true,
-                        "agent_id": agent_id.to_string(),
-                        "run_id": run.to_string(),
-                    })
-                })
-        };
-        return match sent {
-            Ok(v) => Response::ok(req.id, v),
+        return match state.runtime.deliver(agent_id, &text, attachments).await {
+            Ok(queued) => Response::ok(
+                req.id,
+                json!({ "ok": true, "queued": queued, "agent_id": agent_id.to_string() }),
+            ),
             Err(e) => Response::error(req.id, "agent_error", e.0),
         };
     }
@@ -1070,6 +1058,34 @@ fn skills_list(req: &Request) -> Response {
     Response::ok(req.id.clone(), json!({ "skills": skills }))
 }
 
+/// `(RAM en MB, tokens)` de cada agente. La RAM es la suma de los picos de sus procesos abiertos
+/// (se muestrean cada 5 s): una cota por arriba, no la lectura del instante.
+fn agent_load(
+    c: &rusqlite::Connection,
+) -> rusqlite::Result<std::collections::HashMap<String, (i64, i64)>> {
+    let mut out = std::collections::HashMap::<String, (i64, i64)>::new();
+    let mut each = |sql: &str, put: fn(&mut (i64, i64), i64)| -> rusqlite::Result<()> {
+        let mut stmt = c.prepare(sql)?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (id, n) = row?;
+            put(out.entry(id).or_default(), n);
+        }
+        Ok(())
+    };
+    each(
+        "SELECT r.agent_id, COALESCE(SUM(p.peak_rss_bytes), 0) / 1048576
+         FROM processes p JOIN agent_runs r ON r.id = p.run_id
+         WHERE p.ended_at IS NULL AND r.ended_at IS NULL GROUP BY r.agent_id",
+        |v, n| v.0 = n,
+    )?;
+    each(
+        "SELECT r.agent_id, COALESCE(SUM(COALESCE(u.tokens_in, 0) + COALESCE(u.tokens_out, 0)), 0)
+         FROM usage_records u JOIN agent_runs r ON r.id = u.run_id GROUP BY r.agent_id",
+        |v, n| v.1 = n,
+    )?;
+    Ok(out)
+}
+
 fn agent_list(req: Request, state: &State) -> Response {
     let p = &req.params;
     let all = p.get("all").and_then(Value::as_bool).unwrap_or(false);
@@ -1087,8 +1103,12 @@ fn agent_list(req: Request, state: &State) -> Response {
                 })
             })
         });
+    let load;
     let rows = match state.reader.lock() {
-        Ok(conn) => repo::list_agents_rows(&conn, project_id, all),
+        Ok(conn) => {
+            load = agent_load(&conn).unwrap_or_default();
+            repo::list_agents_rows(&conn, project_id, all)
+        }
         Err(_) => {
             return Response::error(req.id, "store_error", "lector de la base no disponible");
         }
@@ -1098,8 +1118,15 @@ fn agent_list(req: Request, state: &State) -> Response {
             let list: Vec<Value> = agents
                 .into_iter()
                 .map(|a| {
+                    let (ram_mb, tokens) = load
+                        .get(&a.agent_id.to_string())
+                        .copied()
+                        .unwrap_or_default();
                     json!({
                         "agent_id": a.agent_id.to_string(),
+                        "ram_mb": ram_mb,
+                        "tokens": tokens,
+                        "queued": state.runtime.queued_texts(a.agent_id).len(),
                         "number": a.number,
                         "name": symphony_core::agent_name(a.number),
                         "state": a.state.as_str(),
@@ -1192,23 +1219,10 @@ async fn agent_send(req: Request, state: &State) -> Response {
         Ok(v) => v,
         Err(e) => return Response::error(req.id, "invalid_attachment", e),
     };
-    // Con el executor vivo el mensaje entra por stdin; si el turno ya terminó, se
-    // retoma la sesión del CLI (P07.5.S1).
-    let sent = if state.runtime.is_live(agent_id) {
-        state
-            .runtime
-            .send_message_with_attachments(agent_id, text, attachments)
-            .await
-            .map(|()| json!({ "ok": true }))
-    } else {
-        state
-            .runtime
-            .continue_session_with_attachments(agent_id, text, attachments)
-            .await
-            .map(|run| json!({ "ok": true, "resumed": true, "run_id": run.to_string() }))
-    };
-    match sent {
-        Ok(v) => Response::ok(req.id, v),
+    // Con el executor vivo el mensaje entra por stdin o queda en cola; si el turno ya terminó,
+    // se retoma la sesión del CLI (P07.5.S1).
+    match state.runtime.deliver(agent_id, text, attachments).await {
+        Ok(queued) => Response::ok(req.id, json!({ "ok": true, "queued": queued })),
         Err(e) => Response::error(req.id, "agent_error", e.0),
     }
 }
@@ -2348,12 +2362,11 @@ fn git_delete_branch(req: Request, state: &State) -> Response {
 }
 
 async fn providers_list(req: Request, state: &State) -> Response {
-    let live = req
-        .params
-        .get("live")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if live {
+    let asked = |k: &str| req.params.get(k).and_then(Value::as_bool).unwrap_or(false);
+    // `refresh`: consulta la cuota real sin hacer esperar a quien la pide (la TUI usa una sola
+    // conexión y se quedaría congelada); la ve en la siguiente lista.
+    let (live, refresh) = (asked("live"), asked("refresh"));
+    if live || refresh {
         let ready_ids: Vec<String> = state
             .reader
             .lock()
@@ -2361,7 +2374,13 @@ async fn providers_list(req: Request, state: &State) -> Response {
             .and_then(|c| repo::ready_providers(&c).ok())
             .unwrap_or_default();
         if !ready_ids.is_empty() {
-            let _ = state.runtime.refresh_quotas(ready_ids).await;
+            let rt = state.runtime.clone();
+            let fetch = async move { rt.refresh_quotas(ready_ids).await };
+            if live {
+                let _ = fetch.await;
+            } else {
+                tokio::spawn(fetch);
+            }
         }
     }
     let cfg = state.bus.health_config();

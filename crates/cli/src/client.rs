@@ -229,7 +229,13 @@ pub async fn call(
     method: &str,
     params: Value,
 ) -> Result<Value, ClientError> {
-    call_within(conn, method, params, CALL_TIMEOUT).await
+    // Preparar el worktree de un agente puede tardar minutos (`[worktree] prepare`).
+    let limit = if method == "agent.create" {
+        Duration::from_secs(30 * 60)
+    } else {
+        CALL_TIMEOUT
+    };
+    call_within(conn, method, params, limit).await
 }
 
 /// Como [`call`], con otro plazo (`op.begin` puede esperar su turno un par de minutos).

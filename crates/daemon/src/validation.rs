@@ -250,8 +250,7 @@ impl Runtime {
 
         let started_ms = now_ms();
         let limits = crate::executor::os_limits(&self.home);
-        let mut env = crate::gc::cargo_env(&self.home, cwd);
-        env.extend(crate::gc::jobs_env(&self.home));
+        let env = self.build_env(cwd);
         let result = exec_shell(command, cwd, timeout, limits, env).await;
         // El fin se anota antes de soltar el turno: el siguiente no puede empezar antes.
         let ended_ms = now_ms();

@@ -164,3 +164,41 @@ fn usage_keeps_one_row_per_run_with_the_peak_context_not_a_running_sum() {
         55_000
     );
 }
+
+/// Agotar una cuenta de OpenCode no bloquea sus modelos gratis (ADR-0028 §2).
+#[test]
+fn an_exhausted_quota_pool_leaves_the_other_models_of_the_provider_usable() {
+    let (conn, _) = seeded();
+    conn.execute_batch(
+        "INSERT INTO providers (id, display_name, cli_name, adapter_mode, setup_state) VALUES ('opencode','OpenCode','opencode','CLI','READY');
+         INSERT INTO models (id, provider_id, cli_model_id, display_name, discovered_at) VALUES
+             ('opencode/opencode-go:glm','opencode','a','a',0),
+             ('opencode/opencode-go:kimi','opencode','b','b',0),
+             ('opencode/big-pickle','opencode','c','c',0);",
+    )
+    .unwrap();
+    db::ensure_account(&conn, "opencode", 0).unwrap();
+    let err = error(FailureType::DailyQuota);
+    health::on_failure(
+        &conn,
+        "opencode",
+        Some("opencode/opencode-go:glm"),
+        &err,
+        NOW,
+    )
+    .unwrap();
+    let state = |m: Option<&str>| {
+        db::get_health(&conn, "opencode", m)
+            .unwrap()
+            .map(|h| h.effective_state(NOW))
+    };
+    for m in ["opencode/opencode-go:glm", "opencode/opencode-go:kimi"] {
+        assert_eq!(state(Some(m)), Some(ProviderState::Exhausted), "{m}");
+    }
+    assert_eq!(state(Some("opencode/big-pickle")), None);
+    assert_ne!(
+        state(None),
+        Some(ProviderState::Exhausted),
+        "el proveedor sigue sano"
+    );
+}

@@ -198,6 +198,15 @@ impl Repo {
         })
     }
 
+    /// ¿Este repo ignora la carpeta `path`? Un worktree suyo nacería sin ella.
+    pub fn ignores(&self, path: &Path) -> bool {
+        git_cmd(
+            Some(&self.root),
+            [OsStr::new("check-ignore"), path.as_os_str()],
+        )
+        .is_ok()
+    }
+
     /// Crea un repositorio en `path` (y la carpeta si falta) con un commit inicial vacío: sin él
     /// no se pueden crear worktrees. Si git no tiene identidad configurada usa una de Symphony
     /// solo para ese commit.

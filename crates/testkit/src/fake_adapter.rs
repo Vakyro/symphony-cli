@@ -156,6 +156,10 @@ impl ProviderAdapter for FakeAdapter {
     }
 
     fn encode_user_message(&self, text: &str) -> Option<Vec<u8>> {
+        // `fake-deaf` hace de Codex o Kimi: solo escucha entre turnos.
+        if self.provider == "fake-deaf" {
+            return None;
+        }
         Some(format!("{text}\n").into_bytes())
     }
 
