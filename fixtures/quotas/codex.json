@@ -1,20 +1,15 @@
 {
-  "plan_type": "team",
-  "rate_limit": {
-    "allowed": true,
-    "limit_reached": false,
-    "primary_window": {
-      "used_percent": 0,
-      "limit_window_seconds": 18000,
-      "reset_at": 1796888061
-    },
-    "secondary_window": {
-      "used_percent": 8,
-      "limit_window_seconds": 604800,
-      "reset_at": 1797029660
+  "id": 2,
+  "result": {
+    "ordinaryUsageAllowed": true,
+    "rateLimits": {
+      "limitId": "codex",
+      "primary": { "usedPercent": 3, "windowDurationMins": 300, "resetsAt": 1798181326 },
+      "secondary": { "usedPercent": 1, "windowDurationMins": 10080, "resetsAt": 1798480220 },
+      "credits": { "hasCredits": false, "unlimited": false, "balance": null },
+      "spendControlReached": false,
+      "planType": "team",
+      "rateLimitReachedType": null
     }
-  },
-  "credits": {
-    "has_credits": false
   }
 }

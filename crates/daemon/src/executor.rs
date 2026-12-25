@@ -20,6 +20,7 @@ use symphony_core::{
 };
 use symphony_git::Repo;
 use symphony_process::{ExitStatus, OutputLine, Supervised};
+use symphony_store::queue::QueuedMessage;
 use symphony_store::repo;
 use tokio::sync::{mpsc, oneshot};
 
@@ -2251,9 +2252,14 @@ impl Runtime {
                         | AgentState::WaitingProvider
                 )
             });
+        let msg = QueuedMessage {
+            id: MessageId::new().to_string(),
+            text: text.to_string(),
+            attachments: attachments.clone(),
+        };
         if !busy {
-            self.continue_session_with_attachments(agent, text, attachments)
-                .await?;
+            // Lo que esperaba desde antes (p. ej. de un turno que falló) entra primero.
+            self.open_turn_with_queue(agent, Some(msg)).await?;
             return Ok(false);
         }
         let listens = live.is_some_and(|(a, _, _)| a.encode_user_message(text).is_some());
@@ -2262,22 +2268,25 @@ impl Runtime {
                 .await?;
             return Ok(false);
         }
+        // Primero al disco: «en cola» promete que no se pierde aunque el daemon se cierre.
+        let saved = msg.clone();
+        self.writer
+            .write(Box::new(move |t| {
+                Ok(symphony_store::queue::push(t, agent, &saved, now_ms())?)
+            }))
+            .await
+            .map_err(op_err)?;
         if let Ok(mut q) = self.queued.lock() {
-            q.entry(agent)
-                .or_default()
-                .push(crate::runtime::QueuedMessage {
-                    text: text.to_string(),
-                    attachments,
-                });
+            q.entry(agent).or_default().push(msg);
         }
         // El turno pudo terminar justo antes de encolar: nadie más avisaría.
         Ok(!self.deliver_queued(agent).await)
     }
 
-    /// ¿Hay algo que se perdería o se detendría si el daemon se apaga? Ante la duda, sí.
+    /// ¿Hay algo que se detendría si el daemon se apaga? Ante la duda, sí. Los mensajes en cola
+    /// no cuentan: están en disco, y los de un agente fallido lo dejarían despierto para siempre.
     pub fn has_pending_work(&self) -> bool {
         let live = self.live.lock().map_or(true, |l| !l.is_empty());
-        let queued = self.queued.lock().map_or(true, |q| !q.is_empty());
         let waiting = self
             .read_op(|c| {
                 Ok(c.query_row(
@@ -2288,7 +2297,7 @@ impl Runtime {
                 )?)
             })
             .unwrap_or(true);
-        live || queued || waiting
+        live || waiting
     }
 
     /// Los textos en cola de un agente, para mostrarlos.
@@ -2313,34 +2322,81 @@ impl Runtime {
         if !ready {
             return false;
         }
-        let Some(mut messages) = self.queued.lock().ok().and_then(|mut q| q.remove(&agent)) else {
-            return false;
-        };
+        match self.open_turn_with_queue(agent, None).await {
+            Ok(opened) => opened,
+            Err(e) => {
+                tracing::warn!(%agent, error = %e.0, "no se pudo entregar el mensaje en cola");
+                false
+            }
+        }
+    }
+
+    /// Al arrancar: entrega lo que quedó en cola de agentes que ya pueden recibirlo. Lo de los
+    /// demás sigue en cola y entra con su siguiente turno.
+    pub async fn deliver_restored(&self) {
+        let agents: Vec<AgentId> = self
+            .queued
+            .lock()
+            .map(|q| q.keys().copied().collect())
+            .unwrap_or_default();
+        for agent in agents {
+            self.deliver_queued(agent).await;
+        }
+    }
+
+    /// Abre un turno con todo lo que `agent` tenía en cola y, al final, `extra`. `false` si no
+    /// había nada que mandar. Si el turno no abre, lo que estaba en cola vuelve a ella.
+    ///
+    /// La fila se borra después de abrir el turno: si el daemon muere justo entre las dos cosas
+    /// el mensaje se repite, que es mejor que perderlo.
+    async fn open_turn_with_queue(
+        &self,
+        agent: AgentId,
+        extra: Option<QueuedMessage>,
+    ) -> Result<bool, AgentOpError> {
+        let waiting = self
+            .queued
+            .lock()
+            .ok()
+            .and_then(|mut q| q.remove(&agent))
+            .unwrap_or_default();
+        let messages: Vec<&QueuedMessage> = waiting.iter().chain(extra.as_ref()).collect();
+        if messages.is_empty() {
+            return Ok(false);
+        }
         let text = messages
             .iter()
             .map(|m| m.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
         let attachments = messages
-            .iter_mut()
-            .flat_map(|m| std::mem::take(&mut m.attachments))
+            .iter()
+            .flat_map(|m| m.attachments.iter().cloned())
             .collect();
-        match self
+        if let Err(e) = self
             .continue_session_with_attachments(agent, &text, attachments)
             .await
         {
-            Ok(_) => true,
-            Err(e) => {
-                tracing::warn!(%agent, error = %e.0, "no se pudo entregar el mensaje en cola");
-                // Nada se pierde en silencio: vuelve a la cola, donde se sigue viendo.
-                if let Ok(mut q) = self.queued.lock() {
-                    let late = q.remove(&agent).unwrap_or_default();
-                    messages.extend(late);
-                    q.insert(agent, messages);
-                }
-                false
+            // Nada se pierde en silencio: vuelve a la cola, donde se sigue viendo.
+            if !waiting.is_empty()
+                && let Ok(mut q) = self.queued.lock()
+            {
+                let late = q.remove(&agent).unwrap_or_default();
+                q.insert(agent, waiting.into_iter().chain(late).collect());
             }
+            return Err(e);
         }
+        if !waiting.is_empty()
+            && let Err(e) = self
+                .writer
+                .write(Box::new(move |t| {
+                    Ok(symphony_store::queue::remove(t, &waiting)?)
+                }))
+                .await
+        {
+            tracing::warn!(%agent, error = %e, "no se pudo quitar de la cola lo ya entregado");
+        }
+        Ok(true)
     }
 
     /// Política por umbral (P07.5.S6, apagada por defecto): si el último turno del chat

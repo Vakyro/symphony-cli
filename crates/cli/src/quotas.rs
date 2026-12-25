@@ -32,6 +32,21 @@ fn short_group(group: &str) -> &str {
     }
 }
 
+/// Tokens en corto: `950`, `34 k`, `1.2 M`.
+fn short_tokens(n: i64) -> String {
+    match n {
+        n if n >= 1_000_000 => format!("{:.1} M", n as f64 / 1e6),
+        n if n >= 1_000 => format!("{:.0} k", n as f64 / 1e3),
+        n => n.to_string(),
+    }
+}
+
+/// Lo usado según Symphony cuando el proveedor no informa su cuota.
+fn estimated_use(quota: &Value) -> Option<String> {
+    let n = quota["used_tokens_24h"].as_i64()?;
+    Some(format!("~{} tokens usados en 24 h", short_tokens(n)))
+}
+
 /// Formatea una ventana compacta para la columna `CUOTA`: `5h 89% (reset 2026-12-09 22:29)`.
 fn format_window_compact(w: &Value) -> Option<String> {
     let label = w["label"].as_str()?.trim();
@@ -65,7 +80,12 @@ pub fn provider_quota_cell(provider: &Value, fallback: &str) -> String {
     let source = q["source"].as_str().unwrap_or("unknown");
     let exhausted = q["exhausted"].as_bool().unwrap_or(false);
     if source == "unknown" && !exhausted {
-        return fallback.to_string();
+        return match estimated_use(q) {
+            // «desconocida» no agrega nada a un uso que ya dice de dónde sale.
+            Some(used) if fallback == "desconocida" => format!("{used} (estimado)"),
+            Some(used) => format!("{fallback} · {used} (estimado)"),
+            None => fallback.to_string(),
+        };
     }
     let parts: Vec<String> = q["windows"]
         .as_array()
@@ -137,6 +157,15 @@ pub fn format_live_usage(v: &Value) -> String {
             continue;
         }
 
+        if let Some(used) = estimated_use(q).filter(|_| !exhausted) {
+            let _ = writeln!(
+                out,
+                "{name:<12} {:<11} {:<28} {used}",
+                "estimada", "sin dato"
+            );
+            continue;
+        }
+
         let windows = q["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         if windows.is_empty() {
             let rem = if exhausted {
@@ -185,6 +214,12 @@ pub fn format_live_usage(v: &Value) -> String {
         out,
         "Caché de 60 s por proveedor. Con < 10 % restante en una ventana (o agotada) se excluye de la elección automática."
     );
+    if rows.iter().any(|q| q["used_tokens_24h"].is_i64()) {
+        let _ = writeln!(
+            out,
+            "«estimada»: el proveedor no informa su cuota; es lo que Symphony contó en todos tus proyectos."
+        );
+    }
     out
 }
 
@@ -261,6 +296,28 @@ mod tests {
             "quota": { "provider": "anthropic", "source": "unknown", "exhausted": false, "windows": [] }
         });
         assert_eq!(provider_quota_cell(&unknown, "desconocida"), "desconocida");
+    }
+
+    #[test]
+    fn a_provider_without_quota_shows_what_symphony_counted_and_never_a_percentage() {
+        let quota = json!({
+            "provider": "moonshot", "source": "unknown", "exhausted": false, "windows": [],
+            "used_tokens_24h": 1_240_000
+        });
+        let table = format_live_usage(&json!({ "quotas": [quota.clone()] }));
+        let row = table.lines().find(|l| l.starts_with("Kimi")).unwrap();
+        assert!(
+            row.contains("estimada") && row.contains("~1.2 M tokens usados en 24 h"),
+            "{table}"
+        );
+        assert!(!row.contains('%'), "{row}");
+        let provider = json!({ "id": "moonshot", "quota": quota });
+        assert_eq!(
+            provider_quota_cell(&provider, "desconocida"),
+            "~1.2 M tokens usados en 24 h (estimado)"
+        );
+        assert_eq!(short_tokens(34_400), "34 k");
+        assert_eq!(short_tokens(950), "950");
     }
 
     #[test]

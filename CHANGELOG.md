@@ -2,6 +2,19 @@
 
 Cambios de Symphony CLI por versión. Se genera con `git cliff` (config en `cliff.toml`).
 
+## [0.10.1] - 2026-12-25
+
+### Funcionalidades
+
+- [P25] uso de las últimas 24 h, marcado como estimado, para los proveedores que no informan su cuota
+
+### Correcciones
+
+- [P25] un mensaje en cola ya no se pierde si el daemon se cierra
+- [P25] un agente cortado por un cierre del daemon vuelve a aceptar mensajes en vez de quedar ocupado para siempre
+- [P25] la cuota de Codex se pregunta a su CLI: ya no sale desconocida cuando vence el token
+- [P25] un plan de equipo de Codex sin créditos extra ya no se toma por agotado
+
 ## [0.10.0] - 2026-12-25
 
 ### Funcionalidades

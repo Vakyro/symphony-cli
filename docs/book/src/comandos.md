@@ -58,8 +58,10 @@ Muestra el uso de tokens por proveedor y modelo (lo que informa cada CLI frente 
 
 ```bash
 symphony usage [--days <DAYS>]
+symphony usage --live
 ```
 - `--days <DAYS>`: Cuántos días hacia atrás consultar (por defecto `7`).
+- `--live`: Cuota restante de cada proveedor. Si uno no la informa, muestra los tokens que Symphony contó en 24 h, marcados como «estimada».
 
 ### `symphony explain-route`
 Explica por qué el router eligió el modelo de un agente, el puntaje de los candidatos y el motivo de descarte de los no elegibles.

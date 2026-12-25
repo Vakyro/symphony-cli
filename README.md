@@ -5,7 +5,7 @@
 [English](README.en.md)
 
 [![CI](https://github.com/Vakyro/symphony-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/Vakyro/symphony-cli/actions/workflows/ci.yml)
-![Estado: v0.10.0](https://img.shields.io/badge/estado-v0.10.0-brightgreen)
+![Estado: v0.10.1](https://img.shields.io/badge/estado-v0.10.1-brightgreen)
 ![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-blue)
 ![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)
 
@@ -89,7 +89,7 @@ En la misma investigación revisamos las herramientas que ya existen (Claude Squ
 - **Un worktree por agente.** Nunca dos agentes en la misma carpeta.
 - **El trabajo pesado se agenda.** Las llamadas de red corren en paralelo; los builds y tests se limitan.
 - **Reglas antes que ML.** El router, el scheduler y los parsers son deterministas. No hay LLM en el camino crítico.
-- **Local y privado.** Sin telemetría, sin servidor y sin proxy: cada CLI oficial maneja su propio login. Una excepción, solo cuando la pides: `symphony usage --live`, `symphony providers` y la pantalla de Proveedores leen el token local de Claude y de Codex para consultar tu propia cuota; no se guarda ni se registra, y `SYMPHONY_NO_LIVE_QUOTAS=1` lo apaga.
+- **Local y privado.** Sin telemetría, sin servidor y sin proxy: cada CLI oficial maneja su propio login. Una excepción, solo cuando la pides: `symphony usage --live`, `symphony providers` y la pantalla de Proveedores usan tu token local de Claude y el de `gh` (para Copilot) para consultar tu propia cuota; no se guardan ni se registran, y `SYMPHONY_NO_LIVE_QUOTAS=1` lo apaga.
 
 **Qué no es:** no reemplaza a Claude Code ni a Codex, no es un proxy ni un SaaS y no es un enjambre autónomo sin control.
 

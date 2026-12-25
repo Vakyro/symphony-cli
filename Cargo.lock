@@ -3004,7 +3004,7 @@ checksum = "a7973cce6668464ea31f176d85b13c7ab3bba2cb3b77a2ed26abd7801688010a"
 
 [[package]]
 name = "symphony-adapter-antigravity"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde_json",
  "symphony-adapter-common",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-adapter-claude"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "proptest",
  "serde_json",
@@ -3024,7 +3024,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-adapter-codex"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde_json",
  "symphony-adapter-common",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-adapter-common"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3046,7 +3046,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-adapter-copilot"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde_json",
  "symphony-adapter-common",
@@ -3055,7 +3055,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-adapter-junie"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde_json",
  "symphony-adapter-common",
@@ -3064,7 +3064,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-adapter-kimi"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde_json",
  "symphony-adapter-common",
@@ -3073,7 +3073,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-adapter-ollama"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "base64",
  "serde",
@@ -3086,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-adapter-opencode"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde_json",
  "symphony-adapter-common",
@@ -3097,7 +3097,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-cli"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "clap",
  "ignore",
@@ -3127,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-context"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "criterion",
  "ignore",
@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "proptest",
  "regex",
@@ -3163,7 +3163,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-daemon"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "blake3",
  "ignore",
@@ -3207,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-decision"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3217,7 +3217,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-git"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "blake3",
  "tempfile",
@@ -3226,7 +3226,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-gui-bridge"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde_json",
  "symphony-protocol",
@@ -3238,7 +3238,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-object-store"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "blake3",
  "rusqlite",
@@ -3250,7 +3250,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-plugins"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3266,7 +3266,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-process"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "processkit",
  "sysinfo",
@@ -3277,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-protocol"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "interprocess",
  "proptest",
@@ -3290,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-router"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "criterion",
  "proptest",
@@ -3300,7 +3300,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-scheduler"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "proptest",
  "symphony-core",
@@ -3309,11 +3309,12 @@ dependencies = [
 
 [[package]]
 name = "symphony-store"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "criterion",
  "rusqlite",
  "rusqlite_migration",
+ "serde",
  "serde_json",
  "symphony-context",
  "symphony-core",
@@ -3325,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-testkit"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3340,7 +3341,7 @@ dependencies = [
 
 [[package]]
 name = "symphony-tui"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "image",
  "insta",
@@ -4354,7 +4355,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "rusqlite",
 ]

@@ -1702,6 +1702,46 @@ pub fn interrupt_orphan_sessions(conn: &Connection, now: i64) -> Result<Vec<Stri
     Ok(orphans.into_iter().map(|(s, _, _)| s).collect())
 }
 
+/// Al arrancar (P25): los procesos de los agentes murieron con el daemon anterior, así que ningún
+/// run puede seguir abierto. Los cierra y deja `READY` a los agentes que figuraban trabajando; si
+/// no, quedarían ocupados para siempre y ya no aceptarían mensajes. Devuelve cuántos agentes soltó.
+pub fn release_orphan_agents(conn: &Connection, now: i64) -> Result<usize, RepoError> {
+    conn.execute(
+        "UPDATE agent_runs SET status = ?1, end_reason = ?2, ended_at = ?3 WHERE ended_at IS NULL",
+        params![
+            RunStatus::Killed.as_str(),
+            RunEndReason::Crash.as_str(),
+            now
+        ],
+    )?;
+    let orphans: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT id, state FROM agents WHERE archived_at IS NULL
+             AND state IN ('RUNNING','TESTING','WAITING_RESOURCE','PAUSED')",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut released = 0;
+    for (id, state) in orphans {
+        let release = |id: AgentId| -> Result<(), RepoError> {
+            // TESTING y WAITING_RESOURCE solo llegan a READY pasando por RUNNING.
+            if matches!(state.as_str(), "TESTING" | "WAITING_RESOURCE") {
+                set_agent_state(conn, id, AgentState::Running, None, now)?;
+            }
+            let why = "Symphony se cerró a media tarea: mándale un mensaje para que continúe";
+            set_agent_state(conn, id, AgentState::Ready, Some(why), now)?;
+            Ok(())
+        };
+        // Una fila ilegible no puede impedir que el daemon arranque.
+        match id.parse::<AgentId>().map(release) {
+            Ok(Ok(())) => released += 1,
+            Ok(Err(e)) => tracing::warn!(agente = %id, error = %e, "no se pudo soltar al agente"),
+            Err(e) => tracing::warn!(agente = %id, error = %e, "agente con id ilegible"),
+        }
+    }
+    Ok(released)
+}
+
 /// Un lote de la retención (P13.S4, DB §8): borra hasta `batch` eventos de agentes en
 /// estado terminal (COMPLETED/FAILED/CANCELLED) o archivados con más de `cutoff_ms`.
 /// Devuelve cuántos borró. Se excluyen los referenciados por `checkpoints` o

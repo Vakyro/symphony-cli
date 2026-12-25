@@ -82,6 +82,8 @@ impl Runtime {
             .await;
         if let Err(e) = result {
             tracing::warn!(agent = %agent, error = %e, "no se pudo borrar la memoria del agente");
+        } else if let Ok(mut q) = self.queued.lock() {
+            q.remove(&agent);
         }
     }
 }

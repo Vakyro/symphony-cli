@@ -44,24 +44,27 @@ Para el router, la cuota restante de un proveedor es la de la ventana más agota
   `seven_day_sonnet` se agregan solo cuando no son `null`. Hay muchas claves con nombre en clave
   (`tangelo`, `amber_ladder`…) que se ignoran.
 
-## Codex (`openai`)
+## Codex (`openai`): por su propio CLI
 
-- `GET https://chatgpt.com/backend-api/wham/usage`
-- Headers: `Authorization: Bearer <tokens.access_token>` y `chatgpt-account-id: <tokens.account_id>`.
-- Token: `~/.codex/auth.json` → `tokens.access_token` y `tokens.account_id`.
-- Respuesta:
+Desde P25 (ADR-0029). Verificado el 2026-12-24 con codex 0.178.0: ~3.4 s y sin gastar cuota.
+
+- `codex app-server` por stdio, un mensaje JSON por línea: `initialize`, `initialized` y
+  `account/rateLimits/read`. La entrada queda abierta hasta recibir la respuesta.
+- Codex renueva su propia sesión; Symphony no lee `~/.codex/auth.json`.
+- Respuesta (campos usados):
 
 ```json
-{ "plan_type": "team",
-  "rate_limit": { "allowed": true, "limit_reached": false,
-    "primary_window":   { "used_percent": 0, "limit_window_seconds": 18000,  "reset_at": 1796888061 },
-    "secondary_window": { "used_percent": 8, "limit_window_seconds": 604800, "reset_at": 1797029660 } },
-  "credits": { "has_credits": false } }
+{ "id": 2, "result": { "ordinaryUsageAllowed": true,
+    "rateLimits": {
+      "primary":   { "usedPercent": 3, "windowDurationMins": 300,   "resetsAt": 1798181326 },
+      "secondary": { "usedPercent": 1, "windowDurationMins": 10080, "resetsAt": 1798480220 },
+      "credits": { "hasCredits": false }, "spendControlReached": false,
+      "planType": "team", "rateLimitReachedType": null } } }
 ```
 
-- `primary_window` corresponde a 5 h y `secondary_window` a la semana. El nombre de cada ventana se
-  deriva de `limit_window_seconds`, no del orden. Si `limit_reached` es `true`, el proveedor está
-  agotado aunque `used_percent` diga otra cosa.
+- El nombre de cada ventana sale de `windowDurationMins`, no del orden.
+- Agotado: `ordinaryUsageAllowed: false`, `spendControlReached: true` o un `rateLimitReachedType`.
+  `hasCredits: false` solo dice que no hay créditos **extra**; no significa agotado.
 
 ## Copilot (`github`)
 
@@ -112,6 +115,9 @@ Claude and GPT models	Five Hour Limit Remaining	100%
 ## OpenCode y Ollama
 
 - OpenCode con el tier free no tiene ventanas, así que el resultado es `Unknown`.
+- Kimi tampoco tiene un comando que la informe (kimi 1.44.0).
+- Para Kimi, OpenCode y Junie se muestran los tokens que Symphony contó en 24 h, como estimado y sin
+  porcentaje.
 - Ollama es local y no tiene cuota; nunca se excluye por cuota.
 
 ## Uso en el router (A4)

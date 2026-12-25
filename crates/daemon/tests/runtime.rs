@@ -4657,6 +4657,60 @@ async fn a_message_to_a_busy_agent_waits_for_the_next_turn() {
     e.writer.shutdown();
 }
 
+/// P25: un mensaje en cola sobrevive al daemon. Otro runtime sobre la misma base lo recupera y lo
+/// entrega una sola vez.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_message_survives_a_daemon_restart() {
+    let e = env_with(
+        &[("fake-deaf", "[[step]]\nkind = \"sleep\"\nms = 1500\n")],
+        None,
+    )
+    .await;
+    let mut r = req(&e, "Hola", Execution::Exact("fake-deaf/fast".into()));
+    r.chat = true;
+    let agent = e.runtime.create_agent(r).await.unwrap().agent_id;
+    // Sin el reactor nadie la entrega al terminar el turno: es lo que deja un cierre a medias.
+    for text in ["no me pierdas", "yo voy después"] {
+        assert!(e.runtime.deliver(agent, text, Vec::new()).await.unwrap());
+    }
+    wait_state(&e, &agent.to_string(), "READY").await;
+    e.runtime.wait_executors().await;
+
+    let script = e._dir.path().join("fake-deaf.toml");
+    let restart = || {
+        Runtime::new(
+            &e.home,
+            e.writer.handle(),
+            e.writer.reader().unwrap(),
+            e.bus.clone(),
+            vec![Arc::new(
+                FakeAdapter::new(fake_agent(), &script).with_provider("fake-deaf"),
+            )],
+            None,
+        )
+    };
+    let second = restart();
+    assert_eq!(
+        second.queued_texts(agent),
+        ["no me pierdas", "yo voy después"]
+    );
+    second.deliver_restored().await;
+    assert!(second.queued_texts(agent).is_empty());
+    second.wait_executors().await;
+    e.writer.handle().flush().await.unwrap();
+    assert_eq!(run_rows(&e, &agent.to_string()).len(), 2);
+    assert_eq!(
+        one::<i64>(
+            &e,
+            "SELECT COUNT(*) FROM messages WHERE role = 'USER' AND content LIKE '%no me pierdas%yo voy después%'"
+        ),
+        1
+    );
+    // Ya entregado: un tercer arranque no lo repite.
+    assert!(restart().queued_texts(agent).is_empty());
+    e.writer.shutdown();
+}
+
 /// Un agente más con la RAM al tope espera en vez de arrancar, y arranca solo cuando baja.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_agent_waits_while_ram_is_short() {

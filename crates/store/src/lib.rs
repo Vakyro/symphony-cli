@@ -12,6 +12,7 @@ pub mod deps;
 pub mod health;
 pub mod merge;
 pub mod processes;
+pub mod queue;
 pub mod repo;
 pub mod resources;
 pub mod shared;
@@ -37,6 +38,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("../../../migrations/008_work_kinds.sql")).foreign_key_check(),
     M::up(include_str!("../../../migrations/009_p19_profiles.sql")).foreign_key_check(),
     M::up(include_str!("../../../migrations/010_attachments.sql")).foreign_key_check(),
+    M::up(include_str!("../../../migrations/011_message_queue.sql")).foreign_key_check(),
 ];
 
 pub const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);

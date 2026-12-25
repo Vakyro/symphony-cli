@@ -88,7 +88,7 @@ This reflects our own review from [late 2026](docs/research/prevalidacion.md); t
 
 ## Privacy
 
-No telemetry, no server and no proxy: each official CLI uses its own login. One exception, only when you ask for it: `symphony usage --live`, `symphony providers` and the providers screen read the local Claude and Codex tokens to query your own quota from each provider. They are never stored or logged. `SYMPHONY_NO_LIVE_QUOTAS=1` turns that off.
+No telemetry, no server and no proxy: each official CLI uses its own login. One exception, only when you ask for it: `symphony usage --live`, `symphony providers` and the providers screen use your local Claude token and the one from `gh` (for Copilot) to query your own quota. They are never stored or logged. `SYMPHONY_NO_LIVE_QUOTAS=1` turns that off.
 
 ## Contributing
 

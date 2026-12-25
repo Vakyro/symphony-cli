@@ -56,6 +56,9 @@ const PHASE6_TABLES: [&str; 2] = ["model_suggestions", "learning_samples"];
 /// Tabla que añade la migración 010 (adjuntos de los mensajes, P22.A3).
 const P22_TABLES: [&str; 1] = ["message_attachments"];
 
+/// Tabla que añade la migración 011 (mensajes en cola, P25).
+const P25_TABLES: [&str; 1] = ["queued_messages"];
+
 const PHASE2_TABLES: [&str; 9] = [
     "milestones",
     "task_dependencies",
@@ -139,6 +142,7 @@ fn file_db_has_the_schema_and_pragmas() {
         .chain(PHASE2_TABLES.iter())
         .chain(PHASE6_TABLES.iter())
         .chain(P22_TABLES.iter())
+        .chain(P25_TABLES.iter())
         .map(|s| s.to_string())
         .collect();
     tables.sort();
@@ -156,7 +160,7 @@ fn file_db_has_the_schema_and_pragmas() {
         })
         .unwrap()
     };
-    assert_eq!(pragma("user_version"), "10");
+    assert_eq!(pragma("user_version"), "11");
     assert_eq!(pragma("journal_mode"), "wal");
     assert_eq!(pragma("foreign_keys"), "1");
     assert_eq!(pragma("synchronous"), "1"); // NORMAL
@@ -174,7 +178,7 @@ fn file_db_has_the_schema_and_pragmas() {
     assert_eq!(
         conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        10
+        11
     );
 }
 
@@ -1036,4 +1040,116 @@ fn message_attachments_keep_a_blob_reference_and_read_back_in_order() {
         text_path: None,
     };
     assert!(insert(&conn, a, None, 44, &[fantasma], 50).is_err());
+}
+
+#[test]
+fn queued_messages_survive_in_order_and_hold_their_attachments() {
+    use crate::attachments::MessageAttachment;
+    use crate::queue::{QueuedMessage, all, push, remove};
+    use symphony_core::{AgentId, Attachment};
+    let conn = seeded();
+    let (a, b) = (AgentId::new(), AgentId::new());
+    insert_agent(&conn, &a.to_string(), "t1", 1, "RUNNING").unwrap();
+    insert_agent(&conn, &b.to_string(), "t2", 2, "RUNNING").unwrap();
+    conn.execute_batch(
+        "INSERT INTO blobs (hash, size_bytes, stored_bytes, created_at) VALUES ('h1', 3, 3, 0);",
+    )
+    .unwrap();
+    let refs = || -> i64 {
+        conn.query_row("SELECT ref_count FROM blobs", [], |r| r.get(0))
+            .unwrap()
+    };
+    let mut img = Attachment::from_path("/x/foto.png");
+    img.blake3 = Some("h1".into());
+    let msg = |id: &str, attachments| QueuedMessage {
+        id: id.into(),
+        text: format!("texto {id}"),
+        attachments,
+    };
+    // Los ids van al revés a propósito: manda el orden de llegada.
+    let first = msg(
+        "z",
+        vec![MessageAttachment {
+            attachment: img,
+            text_path: None,
+        }],
+    );
+    let second = msg("a", vec![]);
+    let other = msg("m", vec![]);
+    push(&conn, a, &first, 5).unwrap();
+    push(&conn, a, &second, 5).unwrap();
+    push(&conn, b, &other, 5).unwrap();
+    assert_eq!(refs(), 1, "el GC no puede llevarse un adjunto en espera");
+    assert_eq!(
+        all(&conn).unwrap(),
+        [(a, first.clone()), (a, second.clone()), (b, other)]
+    );
+
+    remove(&conn, std::slice::from_ref(&first)).unwrap();
+    remove(&conn, &[first]).unwrap();
+    assert_eq!(refs(), 0, "quitar dos veces no descuenta dos");
+
+    // Olvidar a un agente se lleva su cola, no la del otro.
+    crate::repo::forget_agent(&conn, a, 9).unwrap();
+    let left = all(&conn).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].0, b);
+}
+
+#[test]
+fn agents_left_working_by_a_dead_daemon_can_receive_messages_again() {
+    let conn = seeded();
+    // `get_agent` lee ids de verdad, no los cortos de `seeded`.
+    let ulid = || symphony_core::AgentId::new().to_string();
+    let (project, session) = (ulid(), ulid());
+    conn.execute_batch(&format!(
+        "INSERT INTO projects (id, name, root_path, default_branch, created_at) VALUES ('{project}','real','/real','main',0);
+         INSERT INTO sessions (id, project_id, status, started_at) VALUES ('{session}','{project}','ACTIVE',0);"
+    ))
+    .unwrap();
+    let states = [
+        ("RUNNING", "READY"),
+        ("TESTING", "READY"),
+        ("WAITING_RESOURCE", "READY"),
+        ("PAUSED", "READY"),
+        ("COMPLETED", "COMPLETED"),
+        ("WAITING_PROVIDER", "WAITING_PROVIDER"),
+    ];
+    let mut ids = Vec::new();
+    for (n, (state, _)) in states.iter().enumerate() {
+        let (id, task) = (ulid(), ulid());
+        conn.execute(
+            "INSERT INTO tasks (id, project_id, code, kind, title, status, created_at, updated_at)
+             VALUES (?1, ?2, ?1, 'WORK', 'x', 'RUNNING', 0, 0)",
+            [&task, &project],
+        )
+        .unwrap();
+        insert_agent(&conn, &id, "t1", n as i64 + 1, state).unwrap();
+        conn.execute(
+            "UPDATE agents SET project_id = ?2, session_id = ?3, task_id = ?4 WHERE id = ?1",
+            [&id, &project, &session, &task],
+        )
+        .unwrap();
+        ids.push(id);
+    }
+    insert_run(&conn, "abierto", &ids[0], 1, None).unwrap();
+    insert_run(&conn, "cerrado", &ids[4], 1, Some(3)).unwrap();
+
+    assert_eq!(crate::repo::release_orphan_agents(&conn, 9).unwrap(), 4);
+    for (id, (from, to)) in ids.iter().zip(states) {
+        let now: String = conn
+            .query_row("SELECT state FROM agents WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(now, to, "{from}");
+    }
+    let ended = |run: &str| -> i64 {
+        conn.query_row(
+            "SELECT ended_at FROM agent_runs WHERE id = ?1",
+            [run],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!((ended("abierto"), ended("cerrado")), (9, 3));
+    assert_eq!(crate::repo::release_orphan_agents(&conn, 10).unwrap(), 0);
 }

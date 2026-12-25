@@ -1,158 +1,104 @@
-//! Cuotas reales de Codex (`openai`) vía `GET https://chatgpt.com/backend-api/wham/usage`.
+//! Cuotas reales de Codex (`openai`) preguntándole al propio CLI: `codex app-server` y el método
+//! `account/rateLimits/read` (JSON-RPC, una línea por mensaje, por stdio).
 //!
-//! Lee `tokens.access_token` y `tokens.account_id` al vuelo desde `~/.codex/auth.json`.
-//! El nombre de cada ventana sale de `limit_window_seconds`, no del orden de los campos.
-//! Si `limit_reached` es `true`, `allowed` es `false`, o `credits.has_credits` es `false`
-//! en un plan de workspace (`team`, `workspace`, `business`, `enterprise`), el proveedor
-//! queda marcado como agotado.
+//! Antes (P22.A4) se leía el token de `~/.codex/auth.json`. Ese token vence a los pocos días y
+//! solo Codex puede renovarlo, así que la cuota salía «desconocida» en cuanto pasaba un tiempo sin
+//! usarlo. El CLI lo renueva solo y Symphony ya no toca su credencial. No gasta cuota.
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 
 use super::{QuotaSnapshot, QuotaSource, QuotaWindow, http};
 
 pub const PROVIDER_ID: &str = "openai";
-const ENDPOINT: &str = "https://chatgpt.com/backend-api/wham/usage";
+/// Arranca en ~2 s y responde en ~1 s más; `usage.live` corta a los 15 s.
+const TIMEOUT: Duration = Duration::from_secs(12);
+const REPLY_ID: i64 = 2;
+const REQUESTS: &str = concat!(
+    r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"symphony","version":""#,
+    env!("CARGO_PKG_VERSION"),
+    r#""}}}"#,
+    "\n",
+    r#"{"method":"initialized"}"#,
+    "\n",
+    r#"{"id":2,"method":"account/rateLimits/read"}"#,
+    "\n",
+);
 
-/// Extrae `(access_token, account_id)` del contenido de `~/.codex/auth.json`.
-pub fn extract_credentials(auth_json: &str) -> Option<(String, Option<String>)> {
-    let v: Value = serde_json::from_str(auth_json).ok()?;
-    let tokens = v.get("tokens")?;
-    let access_token = tokens.get("access_token")?.as_str()?.trim();
-    if access_token.is_empty() {
-        return None;
-    }
-    let account_id = tokens
-        .get("account_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    Some((access_token.to_string(), account_id))
-}
-
-/// Deriva la etiqueta de la ventana desde `limit_window_seconds` (nunca por orden).
-pub fn window_label(limit_window_seconds: i64) -> String {
-    if limit_window_seconds <= 0 {
-        return "ventana".to_string();
-    }
-    if limit_window_seconds % 86_400 == 0 {
-        format!("{}d", limit_window_seconds / 86_400)
-    } else if limit_window_seconds % 3_600 == 0 {
-        format!("{}h", limit_window_seconds / 3_600)
-    } else if limit_window_seconds >= 60 {
-        format!("{}m", limit_window_seconds / 60)
-    } else {
-        format!("{limit_window_seconds}s")
+/// Deriva la etiqueta de la ventana desde su duración (nunca por orden).
+pub fn window_label(minutes: i64) -> String {
+    match minutes {
+        m if m <= 0 => "ventana".to_string(),
+        m if m % 1_440 == 0 => format!("{}d", m / 1_440),
+        m if m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{m}m"),
     }
 }
 
-/// ¿El plan corresponde a un workspace compartido que depende de créditos del workspace?
-pub fn is_workspace_plan(plan_type: Option<&str>) -> bool {
-    let Some(plan) = plan_type else {
-        return false;
-    };
-    matches!(
-        plan.trim().to_ascii_lowercase().as_str(),
-        "team" | "workspace" | "business" | "enterprise"
-    )
-}
-
-/// Parsea la respuesta JSON de `/backend-api/wham/usage` a un [`QuotaSnapshot`].
+/// Parsea la respuesta de `account/rateLimits/read` a un [`QuotaSnapshot`].
+///
+/// Agotado es solo lo que Codex declara: `ordinaryUsageAllowed: false`, `spendControlReached` o un
+/// `rateLimitReachedType`. Un plan `team` sin créditos extra (`hasCredits: false`) sigue teniendo
+/// su cuota normal, así que por sí solo no significa nada.
 pub fn parse_response(body: &str, now_s: i64) -> Option<QuotaSnapshot> {
     let v: Value = serde_json::from_str(body).ok()?;
-    let obj = v.as_object()?;
-    let rate_limit = obj.get("rate_limit").and_then(Value::as_object)?;
+    let result = v.get("result")?;
+    let limits = result.get("rateLimits")?.as_object()?;
 
-    let mut windows = Vec::new();
-    for key in ["primary_window", "secondary_window"] {
-        let Some(win) = rate_limit.get(key).and_then(Value::as_object) else {
-            continue;
-        };
-        let Some(used) = win
-            .get("used_percent")
-            .and_then(Value::as_f64)
-            .filter(|x| x.is_finite())
-        else {
-            continue;
-        };
-        let secs = win
-            .get("limit_window_seconds")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let resets_at = win.get("reset_at").and_then(Value::as_i64);
-        windows.push(QuotaWindow {
-            label: window_label(secs),
-            used_pct: used.clamp(0.0, 100.0),
-            resets_at,
-            group: None,
-        });
-    }
+    let windows: Vec<QuotaWindow> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|key| {
+            let win = limits.get(*key)?;
+            let used = win.get("usedPercent")?.as_f64().filter(|x| x.is_finite())?;
+            Some(QuotaWindow {
+                label: window_label(win["windowDurationMins"].as_i64().unwrap_or(0)),
+                used_pct: used.clamp(0.0, 100.0),
+                resets_at: win["resetsAt"].as_i64(),
+                group: None,
+            })
+        })
+        .collect();
 
-    let limit_reached = rate_limit
-        .get("limit_reached")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let not_allowed = rate_limit
-        .get("allowed")
-        .and_then(Value::as_bool)
-        .is_some_and(|allowed| !allowed);
-    let plan_type = obj.get("plan_type").and_then(Value::as_str);
-    let has_credits = obj
-        .get("credits")
-        .and_then(|c| c.get("has_credits"))
-        .and_then(Value::as_bool);
-    let workspace_no_credits = is_workspace_plan(plan_type) && has_credits == Some(false);
-
-    let (exhausted, exhausted_reason) = if limit_reached || not_allowed {
-        (true, Some("límite de cuota alcanzado".to_string()))
-    } else if workspace_no_credits {
-        (true, Some("workspace sin créditos".to_string()))
-    } else {
-        (false, None)
-    };
-
+    let reached = limits.get("rateLimitReachedType").and_then(Value::as_str);
+    let flag = |v: Option<&Value>| v.and_then(Value::as_bool);
+    let exhausted = reached.is_some()
+        || flag(result.get("ordinaryUsageAllowed")) == Some(false)
+        || flag(limits.get("spendControlReached")) == Some(true);
     if windows.is_empty() && !exhausted {
         return None;
     }
-
+    let exhausted_reason = exhausted.then(|| {
+        if reached.is_some_and(|r| r.contains("credits")) {
+            "workspace sin créditos".to_string()
+        } else {
+            "límite de cuota alcanzado".to_string()
+        }
+    });
     Some(QuotaSnapshot {
         provider: PROVIDER_ID.to_string(),
         windows,
         fetched_at: now_s,
-        source: QuotaSource::Live,
+        source: QuotaSource::Cli,
         exhausted,
         exhausted_reason,
     })
 }
 
-/// Consulta la cuota real leyendo `~/.codex/auth.json` bajo `home`.
-pub fn fetch_from_home(home: Option<&Path>, now_s: i64) -> QuotaSnapshot {
-    let Some(home) = home else {
-        return QuotaSnapshot::unknown(PROVIDER_ID, now_s);
-    };
-    let auth_path = home.join(".codex").join("auth.json");
-    let Ok(raw) = std::fs::read_to_string(&auth_path) else {
-        return QuotaSnapshot::unknown(PROVIDER_ID, now_s);
-    };
-    let Some((access_token, account_id)) = extract_credentials(&raw) else {
-        return QuotaSnapshot::unknown(PROVIDER_ID, now_s);
-    };
-    let auth = format!("Bearer {access_token}");
-    let mut headers: Vec<(&str, &str)> = vec![("Authorization", &auth)];
-    if let Some(id) = account_id.as_deref() {
-        headers.push(("chatgpt-account-id", id));
-    }
-    let Some(body) = http::get_json(ENDPOINT, &headers) else {
-        return QuotaSnapshot::unknown(PROVIDER_ID, now_s);
-    };
-    parse_response(&body, now_s).unwrap_or_else(|| QuotaSnapshot::unknown(PROVIDER_ID, now_s))
+/// Pregunta la cuota al `codex` indicado.
+pub fn fetch_with_bin(codex: &Path, now_s: i64) -> QuotaSnapshot {
+    http::ask_json_lines(codex, &["app-server"], REQUESTS, REPLY_ID, TIMEOUT)
+        .and_then(|line| parse_response(&line, now_s))
+        .unwrap_or_else(|| QuotaSnapshot::unknown(PROVIDER_ID, now_s))
 }
 
-/// Consulta la cuota real usando el directorio personal del sistema.
+/// Pregunta la cuota al `codex` del `PATH`.
 pub fn fetch(now_s: i64) -> QuotaSnapshot {
-    fetch_from_home(std::env::home_dir().as_deref(), now_s)
+    match symphony_adapter_codex::find_codex() {
+        Some(codex) => fetch_with_bin(&codex, now_s),
+        None => QuotaSnapshot::unknown(PROVIDER_ID, now_s),
+    }
 }
 
 #[cfg(test)]
@@ -163,74 +109,62 @@ mod tests {
     const FIXTURE: &str = include_str!("../../../../fixtures/quotas/codex.json");
 
     #[test]
-    fn parses_codex_fixture_and_marks_workspace_without_credits_exhausted() {
-        let snap = parse_response(FIXTURE, 1_796_880_000).unwrap();
-        assert_eq!(snap.provider, "openai");
-        assert_eq!(snap.source, QuotaSource::Live);
+    fn a_team_plan_without_extra_credits_still_has_its_normal_quota() {
+        let snap = parse_response(FIXTURE, 100).unwrap();
+        assert_eq!(snap.source, QuotaSource::Cli);
         assert_eq!(snap.windows.len(), 2);
         assert_eq!(snap.windows[0].label, "5h");
-        assert!((snap.windows[0].used_pct - 0.0).abs() < 1e-6);
-        assert_eq!(snap.windows[0].resets_at, Some(1_796_888_061));
+        assert_eq!(snap.windows[0].resets_at, Some(1_798_181_326));
         assert_eq!(snap.windows[1].label, "7d");
-        assert!((snap.windows[1].used_pct - 8.0).abs() < 1e-6);
-        // `plan_type: "team"` con `credits.has_credits: false` → agotado.
-        assert!(snap.exhausted);
-        assert_eq!(snap.min_remaining_pct(None), Some(0.0));
-        assert!(snap.is_blocked_for_auto(None));
-    }
-
-    #[test]
-    fn derives_labels_from_seconds_not_field_order_and_respects_personal_plan() {
-        let json = r#"{
-            "plan_type": "plus",
-            "rate_limit": {
-                "allowed": true,
-                "limit_reached": false,
-                "primary_window": { "used_percent": 15, "limit_window_seconds": 604800, "reset_at": 1797029660 },
-                "secondary_window": { "used_percent": 40, "limit_window_seconds": 18000, "reset_at": 1796888061 }
-            },
-            "credits": { "has_credits": false }
-        }"#;
-        let snap = parse_response(json, 100).unwrap();
-        assert_eq!(snap.windows[0].label, "7d");
-        assert_eq!(snap.windows[1].label, "5h");
         assert!(!snap.exhausted);
-        assert_eq!(snap.min_remaining_pct(None), Some(60.0));
+        assert_eq!(snap.min_remaining_pct(None), Some(97.0));
         assert!(!snap.is_blocked_for_auto(None));
     }
 
     #[test]
-    fn limit_reached_overrides_used_percent() {
-        let json = r#"{
-            "plan_type": "plus",
-            "rate_limit": {
-                "allowed": true,
-                "limit_reached": true,
-                "primary_window": { "used_percent": 12, "limit_window_seconds": 18000, "reset_at": 1796888061 }
-            },
-            "credits": { "has_credits": true }
-        }"#;
-        let snap = parse_response(json, 100).unwrap();
-        assert!(snap.exhausted);
-        assert_eq!(snap.min_remaining_pct(None), Some(0.0));
-        assert!(snap.is_blocked_for_auto(None));
-    }
-
-    #[test]
-    fn extracts_codex_credentials() {
-        let json = r#"{"tokens":{"access_token":"tok-1","account_id":"acc-1"}}"#;
+    fn exhausted_only_when_codex_says_so() {
+        let with = |key: &str, value: Value| {
+            let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
+            if key == "ordinaryUsageAllowed" {
+                v["result"][key] = value;
+            } else {
+                v["result"]["rateLimits"][key] = value;
+            }
+            parse_response(&v.to_string(), 100).unwrap()
+        };
+        let limit = with("rateLimitReachedType", "rate_limit_reached".into());
+        assert!(limit.is_blocked_for_auto(None));
         assert_eq!(
-            extract_credentials(json),
-            Some(("tok-1".to_string(), Some("acc-1".to_string())))
+            limit.exhausted_reason.as_deref(),
+            Some("límite de cuota alcanzado")
         );
-        assert_eq!(extract_credentials(r#"{"tokens":{}}"#), None);
+        let credits = with(
+            "rateLimitReachedType",
+            "workspace_owner_credits_depleted".into(),
+        );
+        assert_eq!(
+            credits.exhausted_reason.as_deref(),
+            Some("workspace sin créditos")
+        );
+        assert!(with("ordinaryUsageAllowed", false.into()).exhausted);
+        assert!(with("spendControlReached", true.into()).exhausted);
     }
 
     #[test]
-    fn missing_credentials_returns_unknown_without_network() {
-        let dir = tempfile::tempdir().unwrap();
-        let snap = fetch_from_home(Some(dir.path()), 123);
+    fn an_error_reply_or_an_unknown_shape_is_not_a_quota() {
+        for body in [
+            r#"{"id":2,"error":{"code":-32600,"message":"not logged in"}}"#,
+            r#"{"id":2,"result":{}}"#,
+            r#"{"id":2,"result":{"rateLimits":{"primary":null}}}"#,
+            "no es json",
+        ] {
+            assert_eq!(parse_response(body, 1), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_missing_codex_is_unknown() {
+        let snap = fetch_with_bin(Path::new("symphony-codex-inexistente"), 123);
         assert_eq!(snap.source, QuotaSource::Unknown);
-        assert!(snap.windows.is_empty());
     }
 }

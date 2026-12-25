@@ -18,6 +18,7 @@ use symphony_core::{
     ProjectId, RunId, SessionId, TaskId, TaskStatus, WorktreeId,
 };
 use symphony_git::{GitError, Repo, deps};
+use symphony_store::queue::QueuedMessage;
 use symphony_store::{WriterHandle, repo};
 use tokio_util::task::TaskTracker;
 
@@ -195,16 +196,10 @@ pub struct Inner {
     /// Los agentes que esperan RAM arrancan de uno en uno.
     pub(crate) launch_turn: tokio::sync::Mutex<()>,
     /// Mensajes para agentes ocupados cuyo CLI solo escucha entre turnos (SYM-05).
-    /// ponytail: en memoria; un mensaje en cola se pierde si el daemon se apaga antes del turno.
+    /// La tabla `queued_messages` los respalda: se cargan de ahí al crear el runtime.
     pub(crate) queued: Mutex<HashMap<AgentId, Vec<QueuedMessage>>>,
     /// Caché de cuotas reales en memoria (TTL 60 s, P22.A4).
     pub(crate) quotas: Arc<crate::quotas::QuotaCache>,
-}
-
-/// Un mensaje que espera a que termine el turno en curso.
-pub(crate) struct QueuedMessage {
-    pub(crate) text: String,
-    pub(crate) attachments: Vec<symphony_store::attachments::MessageAttachment>,
 }
 
 /// Persistencia del latido por defecto (producción).
@@ -258,6 +253,15 @@ impl Runtime {
         hook: Option<HookCommand>,
         watchdog: WatchdogTiming,
     ) -> Self {
+        let mut queued: HashMap<AgentId, Vec<QueuedMessage>> = HashMap::new();
+        match symphony_store::queue::all(&reader) {
+            Ok(saved) => {
+                for (agent, msg) in saved {
+                    queued.entry(agent).or_default().push(msg);
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "no se pudieron leer los mensajes en cola"),
+        }
         let rt = Self {
             inner: Arc::new(Inner {
                 home: home.to_path_buf(),
@@ -282,7 +286,7 @@ impl Runtime {
                 plan_done: Mutex::default(),
                 awaiting_compact: Mutex::default(),
                 launch_turn: tokio::sync::Mutex::new(()),
-                queued: Mutex::default(),
+                queued: Mutex::new(queued),
                 quotas: Arc::new(crate::quotas::QuotaCache::default()),
                 scheduling: std::sync::OnceLock::new(),
                 integration: tokio::sync::Mutex::new(()),
