@@ -11,6 +11,7 @@ pub mod markers;
 pub mod mascot;
 pub mod orchester;
 pub mod plan;
+pub mod preview;
 pub mod processes;
 pub mod theme;
 pub mod ui;
@@ -213,8 +214,12 @@ where
             }
         }
     });
+    let tx_weak = tx.downgrade();
     drop(tx);
 
+    // Las vistas previas se leen en otro hilo: decodificar una foto no congela la pantalla. Es un
+    // emisor débil para no mantener vivo el canal cuando todo lo demás terminó.
+    let previews = tx_weak;
     let files = project_files(&cwd);
     let mut app = App::new(cwd);
     app.files = files;
@@ -237,6 +242,13 @@ where
                 return Ok(());
             }
             copy_pending(&mut app);
+            if let Some(path) = app.preview_request.take()
+                && let Some(tx) = previews.upgrade()
+            {
+                std::thread::spawn(move || {
+                    let _ = tx.blocking_send(Msg::Preview(Box::new(preview::load(path))));
+                });
+            }
             if app.mouse != mouse_on {
                 mouse_on = app.mouse;
                 let _ = if mouse_on {

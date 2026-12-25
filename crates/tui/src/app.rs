@@ -68,6 +68,8 @@ pub enum Screen {
     /// 29 Review Agent Result.
     ReviewResult,
     /// Ayuda: atajos y versión (S3b).
+    /// Vista previa de un archivo (`/ver`).
+    Preview,
     Help,
 }
 
@@ -120,12 +122,17 @@ pub struct Completion {
 
 /// Comandos de Symphony que se escriben en el chat con `/`. Lo demás que empiece con `/` va al
 /// modelo (las skills de Claude).
-pub const CHAT_COMMANDS: [(&str, &str); 20] = [
+pub const CHAT_COMMANDS: [(&str, &str); 22] = [
     (
         "modelo",
         "elige el modelo del próximo mensaje (también Tab)",
     ),
     ("spawn", "lanza un agente: /spawn [modelo] <tarea>"),
+    ("ver", "vista previa de un archivo: /ver <archivo>"),
+    (
+        "adjuntar",
+        "manda un archivo con el próximo mensaje (o arrástralo)",
+    ),
     ("orchester", "planea una tarea y la reparte entre agentes"),
     ("agente", "abre un agente: /agente <nombre>"),
     ("nuevo", "formulario de agente nuevo"),
@@ -170,7 +177,7 @@ const COMMAND_ALIASES: [&str; 19] = [
 ];
 
 /// Comandos que necesitan algo después: Enter en el desplegable solo los completa.
-const COMMANDS_WITH_ARGS: [&str; 4] = ["spawn", "orchester", "agente", "modelo"];
+const COMMANDS_WITH_ARGS: [&str; 6] = ["spawn", "orchester", "agente", "modelo", "ver", "adjuntar"];
 
 /// A qué responde una llamada IPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,6 +300,7 @@ pub enum Msg {
     Event(String, Value),
     /// Reloj (ms desde epoch): refresco y edades relativas.
     Tick(i64),
+    Preview(Box<crate::preview::Preview>),
     Resize,
     /// Texto pegado en la terminal (pegado entre corchetes: los saltos de línea no son Enter).
     Paste(String),
@@ -703,6 +711,12 @@ pub struct App {
     pub recovery: Vec<Value>,
     /// 20: `context.inspect` del agente abierto (o del chat).
     pub ctx_overview: Option<Value>,
+    /// Archivo que el loop debe leer para la vista previa (lo toma con `take`) y el ya leído.
+    pub preview_request: Option<std::path::PathBuf>,
+    pub preview: Option<Box<crate::preview::Preview>>,
+    pub preview_scroll: u16,
+    /// Archivos que van con el próximo mensaje.
+    pub attachments: Vec<String>,
     /// 21: `context.raw` de `ctx_uri`.
     pub ctx_object: Option<Value>,
     pub ctx_uri: Option<String>,
@@ -862,6 +876,10 @@ impl App {
             agent: None,
             chat: None,
             chat_input: String::new(),
+            preview_request: None,
+            preview: None,
+            preview_scroll: 0,
+            attachments: Vec::new(),
             chat_back: 0,
             recall: None,
             draft: None,
@@ -1231,6 +1249,7 @@ impl App {
             | Screen::NotARepo
             | Screen::FirstRun
             | Screen::NewAgent
+            | Screen::Preview
             | Screen::Help => {}
         }
         calls
@@ -1296,7 +1315,16 @@ impl App {
                 Vec::new()
             }
             Msg::Resize => Vec::new(),
+            Msg::Preview(p) => {
+                self.preview = Some(p);
+                self.preview_scroll = 0;
+                Vec::new()
+            }
             Msg::Paste(text) => {
+                // Arrastrar un archivo a la terminal pega su ruta: se adjunta en vez de escribirse.
+                if self.screen == Screen::Chat && self.attach_pasted(&text) {
+                    return Vec::new();
+                }
                 if self.screen == Screen::Chat {
                     self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
                 }
@@ -1334,6 +1362,11 @@ impl App {
                 }
                 if let (Screen::Agent, Some(a)) = (self.screen, self.agent.as_mut()) {
                     scroll_view(a, -i32::from(n));
+                }
+                if self.screen == Screen::Preview {
+                    self.preview_scroll = self
+                        .preview_scroll
+                        .saturating_add_signed(n.saturating_neg());
                 }
                 Vec::new()
             }
@@ -1808,6 +1841,7 @@ impl App {
             Screen::ConflictReview => self.conflict_key(key),
             Screen::ReviewResult => self.review_key(key),
             Screen::Help => self.help_key(key),
+            Screen::Preview => self.preview_key(key),
         }
     }
 
@@ -1847,6 +1881,81 @@ impl App {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Ruta de un archivo que nombró el usuario: absoluta, del proyecto o del worktree del chat
+    /// (donde quedan los archivos que crea el agente).
+    fn find_file(&self, name: &str) -> Option<std::path::PathBuf> {
+        let name = name
+            .trim()
+            .trim_matches(['"', '\''])
+            .trim_start_matches('@');
+        let worktree = self
+            .chat
+            .as_ref()
+            .and_then(|c| c.inspect["worktree"]["path"].as_str());
+        [worktree, Some(self.root())]
+            .into_iter()
+            .flatten()
+            .map(|base| std::path::Path::new(base).join(name))
+            .find(|p| p.is_file())
+    }
+
+    fn attach_pasted(&mut self, text: &str) -> bool {
+        let name = text.trim().trim_matches(['"', '\'']);
+        let path = std::path::Path::new(name);
+        let ok = !name.contains('\n')
+            && path.is_absolute()
+            && crate::preview::is_attachable(path)
+            && path.is_file();
+        if ok {
+            self.attach(name.to_string());
+        }
+        ok
+    }
+
+    fn attach(&mut self, path: String) {
+        if !self.attachments.contains(&path) {
+            self.attachments.push(path);
+        }
+        self.info("Adjuntado: va con el próximo mensaje (Esc con el cuadro vacío lo quita).");
+    }
+
+    fn open_preview(&mut self, name: &str) -> Vec<Call> {
+        match self.find_file(name) {
+            Some(path) => {
+                self.preview = None;
+                self.preview_request = Some(path);
+                self.screen = Screen::Preview;
+            }
+            None => self.error(format!("No encontré «{name}».")),
+        }
+        Vec::new()
+    }
+
+    fn preview_key(&mut self, key: KeyEvent) -> Vec<Call> {
+        let by = match key.code {
+            KeyCode::Up | KeyCode::Char('k') => -1,
+            KeyCode::Down | KeyCode::Char('j') => 1,
+            KeyCode::PageUp => -15,
+            KeyCode::PageDown => 15,
+            KeyCode::Char('o') => {
+                if let Some(p) = &self.preview {
+                    match crate::preview::open_in_system(&p.path) {
+                        Ok(()) => self.info("Abierto con el programa del sistema."),
+                        Err(e) => self.error(format!("No se pudo abrir: {e}")),
+                    }
+                }
+                0
+            }
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
+                self.preview = None;
+                return self.go(Screen::Chat);
+            }
+            _ => 0,
+        };
+        self.preview_scroll = self.preview_scroll.saturating_add_signed(by);
+        Vec::new()
     }
 
     fn help_key(&mut self, key: KeyEvent) -> Vec<Call> {
@@ -2004,7 +2113,8 @@ impl App {
                 })
                 .unwrap_or_default()
         };
-        if let Some(name) = token.strip_prefix('@') {
+        let wants_file = ["/ver ", "/adjuntar "].iter().any(|c| input.starts_with(c));
+        if let Some(name) = token.strip_prefix('@').or(wants_file.then_some(token)) {
             let files: Vec<Completion> = self
                 .files
                 .iter()
@@ -2429,6 +2539,7 @@ impl App {
                 let draft = self.draft.take().unwrap_or_default();
                 self.set_input(draft);
             }
+            KeyCode::Esc if !self.attachments.is_empty() => self.attachments.clear(),
             KeyCode::Esc => {
                 if let Some(c) = self.chat.as_ref().filter(|c| c.busy()) {
                     let interrupt =
@@ -2489,6 +2600,7 @@ impl App {
             }
         }
         let model = self.chat_model.clone();
+        let files = self.attachments.clone();
         let next = match &self.chat {
             None => {
                 let Some(model) = model else {
@@ -2506,23 +2618,31 @@ impl App {
                         "model": model,
                         "failover": "ANY",
                         "chat": true,
+                        "attachments": files,
                     }),
                 )
             }
             Some(chat) => match model.filter(|m| Some(m.as_str()) != chat.model()) {
-                Some(m) => call(
-                    Req::Switch,
-                    "agent.switch",
-                    json!({ "agent": chat.id, "model": m, "message": text }),
-                ),
+                Some(m) => {
+                    // `agent.switch` no lleva adjuntos: el modelo nuevo los lee por su ruta.
+                    let message = files
+                        .iter()
+                        .fold(text, |t, f| format!("{t}\nArchivo adjunto: {f}"));
+                    call(
+                        Req::Switch,
+                        "agent.switch",
+                        json!({ "agent": chat.id, "model": m, "message": message }),
+                    )
+                }
                 None => call(
                     Req::Send,
                     "agent.send",
-                    json!({ "agent": chat.id, "text": text }),
+                    json!({ "agent": chat.id, "text": text, "attachments": files }),
                 ),
             },
         };
         self.set_input(String::new());
+        self.attachments.clear();
         self.chat_scroll = 0;
         vec![next]
     }
@@ -2613,6 +2733,14 @@ impl App {
                     self.set_input(draft);
                 } else {
                     self.error(format!("No hay un modelo disponible «{rest}»."));
+                }
+                Vec::new()
+            }
+            "ver" => self.open_preview(rest),
+            "adjuntar" => {
+                match self.find_file(rest) {
+                    Some(p) => self.attach(p.display().to_string()),
+                    None => self.error(format!("No encontré «{rest}».")),
                 }
                 Vec::new()
             }

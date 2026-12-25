@@ -2749,3 +2749,55 @@ fn a_bus_event_can_be_shown_without_waiting_for_the_tick() {
         "con respuestas pendientes no se apilan"
     );
 }
+
+// --- P24: adjuntos y vista previa ----------------------------------------------
+
+#[test]
+fn dropping_a_file_attaches_it_and_it_travels_with_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("mi foto.png");
+    std::fs::write(&img, b"x").unwrap();
+    let path = img.display().to_string();
+    let mut app = chat_app();
+    // Las terminales pegan entre comillas la ruta de un archivo con espacios.
+    app.update(Msg::Paste(format!("\"{path}\"")));
+    assert!(app.chat_input.is_empty());
+    assert!(draw(&app).contains("con mi foto.png"));
+    typed(&mut app, "qué ves");
+    let calls = press(&mut app, KeyCode::Enter);
+    assert_eq!(calls[0].params["attachments"], json!([path]));
+    assert!(app.attachments.is_empty());
+    // Una ruta que no existe es texto normal.
+    app.update(Msg::Paste("/no/existe.png".into()));
+    assert_eq!(app.chat_input, "/no/existe.png");
+}
+
+#[test]
+fn the_preview_opens_scrolls_and_comes_back_to_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("n.md"), "# Título\n- uno").unwrap();
+    let mut app = chat_app();
+    app.cwd = dir.path().display().to_string();
+    app.project = json!({ "initialized": true });
+    command(&mut app, "ver n.md");
+    assert_eq!(app.screen, Screen::Preview);
+    let path = app.preview_request.take().expect("pide leer el archivo");
+    app.update(Msg::Preview(Box::new(symphony_tui::preview::load(path))));
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Título") && screen.contains("• uno"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.screen, Screen::Chat);
+    command(&mut app, "ver falta.md");
+    assert!(matches!(&app.notice, Some(Notice::Error(m)) if m.contains("falta.md")));
+}
+
+#[test]
+fn a_queued_message_stays_in_sight() {
+    let mut app = chat_running_app();
+    app.chat.as_mut().unwrap().inspect =
+        json!({ "agent": { "state": "RUNNING", "queued": ["y agrega tests"] } });
+    assert!(draw(&app).contains("en cola › y agrega tests"));
+}

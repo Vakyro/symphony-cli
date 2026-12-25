@@ -62,6 +62,15 @@ enum Cmd {
         #[arg(long)]
         git_init: bool,
     },
+    /// Conversación suelta, fuera de tus proyectos: abre el chat en `~/.symphony/talk/<nombre>`.
+    Talk {
+        /// Nombre de la conversación; con el mismo nombre se retoma.
+        #[arg(default_value = "general")]
+        name: String,
+        /// Lista las conversaciones que hay.
+        #[arg(long)]
+        list: bool,
+    },
     /// Crea un agente nuevo con su tarea y workspace aislado.
     Spawn {
         /// Tarea u objetivo del agente.
@@ -536,6 +545,34 @@ fn print_shared(res: &Value) {
     }
 }
 
+/// El nombre es una carpeta: nada de rutas ni nombres que Windows no acepta.
+fn talk_name(name: &str) -> miette::Result<&str> {
+    let ok = !name.is_empty()
+        && name.len() <= 40
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(name)
+    } else {
+        Err(miette::miette!(
+            "«{name}» no sirve de nombre: usa letras, números, `-` y `_` (hasta 40)"
+        ))
+    }
+}
+
+fn talks(base: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(base)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 fn main() -> miette::Result<()> {
     let cli = Cli::parse();
     // Antes que nada: un hook nunca puede fallar por el home, el runtime o el daemon.
@@ -568,7 +605,25 @@ fn main() -> miette::Result<()> {
             host,
         });
     }
-    let home = SymphonyHome::resolve().into_diagnostic()?;
+    let talk = matches!(cli.command, Some(Cmd::Talk { .. }));
+    if let Some(Cmd::Talk { name, list }) = &cli.command {
+        let base = SymphonyHome::user().into_diagnostic()?.root().join("talk");
+        if *list {
+            for name in talks(&base) {
+                println!("{name}");
+            }
+            return Ok(());
+        }
+        let dir = base.join(talk_name(name)?);
+        std::fs::create_dir_all(&dir).into_diagnostic()?;
+        std::env::set_current_dir(&dir).into_diagnostic()?;
+    }
+    let home = if talk {
+        // Siempre la suya, aunque `SYMPHONY_HOME` apunte a otro proyecto.
+        SymphonyHome::at(std::env::current_dir().into_diagnostic()?.join(".symphony"))
+    } else {
+        SymphonyHome::resolve().into_diagnostic()?
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -578,10 +633,11 @@ fn main() -> miette::Result<()> {
 
 async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
     let home = home.root();
+    let talk = matches!(cli.command, Some(Cmd::Talk { .. }));
     match cli.command {
         // Ya atendidas en `main`, antes de buscar el proyecto.
         Some(Cmd::Migrate { .. } | Cmd::OllamaChat { .. }) => {}
-        None => {
+        None | Some(Cmd::Talk { .. }) => {
             use std::io::IsTerminal;
             if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
                 println!(
@@ -594,7 +650,15 @@ async fn run(cli: Cli, home: SymphonyHome) -> miette::Result<()> {
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .display()
                 .to_string();
-            let requests = client::connect_or_start(home).await?;
+            let mut requests = client::connect_or_start(home).await?;
+            if talk && !home.join("project.toml").is_file() {
+                client::call(
+                    &mut requests,
+                    "project.init",
+                    json!({ "project_root": cwd, "kind": "general", "git_init": true }),
+                )
+                .await?;
+            }
             let events = client::connect_or_start(home).await?;
             symphony_tui::run(requests, events, cwd)
                 .await

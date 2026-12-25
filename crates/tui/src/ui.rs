@@ -126,6 +126,7 @@ pub fn render(app: &App, f: &mut Frame) {
         Screen::ConflictReview => "· Conflictos",
         Screen::ReviewResult => "· Revisión",
         Screen::Help => "· Atajos",
+        Screen::Preview => "· Vista previa",
     };
     f.render_widget(
         Paragraph::new(Line::from(vec![
@@ -166,6 +167,7 @@ pub fn render(app: &App, f: &mut Frame) {
         Screen::ConflictReview => conflict_review(app, f, body),
         Screen::ReviewResult => review_result(app, f, body),
         Screen::Help => help(app, f, body),
+        Screen::Preview => preview(app, f, body),
     }
 
     status_line(app, f, status_bar);
@@ -231,6 +233,7 @@ fn hints(app: &App) -> &'static str {
         }
         Screen::ReviewResult => "w pedir revisión · r releer · Esc volver",
         Screen::Help => "Esc cerrar",
+        Screen::Preview => "↑↓ PgUp/PgDn desplazar · o abrir con el sistema · Esc volver",
     }
 }
 
@@ -1357,6 +1360,14 @@ fn chat(app: &App, f: &mut Frame, area: Rect) {
     } else {
         "Mensaje".to_string()
     };
+    if !app.attachments.is_empty() {
+        let names: Vec<_> = app
+            .attachments
+            .iter()
+            .map(|a| a.rsplit(['/', '\\']).next().unwrap_or(a))
+            .collect();
+        title = format!("Mensaje · con {}", names.join(", "));
+    }
     // Prefijo de skill del otro proveedor: no se reconocería; se avisa en vez de fallar callado.
     if let (Some(prefix), Some(first)) = (app.skill_prefix(), app.chat_input.chars().next()) {
         let other = if prefix == '/' { '$' } else { '/' };
@@ -3066,6 +3077,27 @@ fn review_result(app: &App, f: &mut Frame, area: Rect) {
     );
 }
 
+// --- Vista previa ------------------------------------------------------------
+
+fn preview(app: &App, f: &mut Frame, area: Rect) {
+    let Some(p) = &app.preview else {
+        paragraph(f, area, "Leyendo…", Vec::new());
+        return;
+    };
+    let block = boxed(&p.path.display().to_string());
+    let inner = block.inner(area);
+    let lines = p.lines(inner.width, inner.height, &current_theme());
+    let max = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_sub(inner.height);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .scroll((app.preview_scroll.min(max), 0)),
+        area,
+    );
+}
+
 // --- Help --------------------------------------------------------------------
 
 fn help(app: &App, f: &mut Frame, area: Rect) {
@@ -3094,6 +3126,11 @@ fn help(app: &App, f: &mut Frame, area: Rect) {
                 ("^← ^→ ^W ^U", "moverse y borrar por palabra o línea"),
                 ("Tab", "buscar modelo"),
                 ("/ @", "comandos y archivos"),
+                ("/ver", "ver una imagen o un documento"),
+                (
+                    "/adjuntar",
+                    "mandar un archivo (o arrástralo a la terminal)",
+                ),
                 ("^↑ ^↓ ^O", "elegir y abrir un agente"),
                 ("^Y ^E", "copiar la respuesta · exportar"),
                 ("^R ^G", "revisar · integrar a main"),
