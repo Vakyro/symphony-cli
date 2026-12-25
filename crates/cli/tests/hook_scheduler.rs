@@ -190,17 +190,23 @@ fn heavy_tool_waits_for_its_turn_and_is_denied_with_a_reason() {
              INSERT INTO tasks (id, project_id, code, kind, title, status, created_at, updated_at)
                  VALUES ('{t1}','{p}','T-1','WORK','t','RUNNING',0,0), ('{t2}','{p}','T-2','WORK','t','RUNNING',0,0);
              INSERT INTO providers (id, display_name, cli_name, adapter_mode, setup_state) VALUES ('anthropic','Claude','claude','CLI','READY');
-             INSERT INTO models (id, provider_id, cli_model_id, display_name, discovered_at) VALUES ('claude/sonnet','anthropic','sonnet','Sonnet',0);
-             INSERT INTO agents (id, project_id, session_id, task_id, number, state, execution_mode, requested_model_id, failover_policy, context_mode, created_at, updated_at)
+             INSERT INTO models (id, provider_id, cli_model_id, display_name, discovered_at) VALUES ('claude/sonnet','anthropic','sonnet','Sonnet',0);",
+        ))
+        .unwrap();
+
+    let started = symphony(&home).args(["daemon", "start"]).output().unwrap();
+    assert!(started.status.success());
+    // Con el daemon ya arriba: al arrancar suelta a los agentes que figuran trabajando sin proceso.
+    symphony_store::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO agents (id, project_id, session_id, task_id, number, state, execution_mode, requested_model_id, failover_policy, context_mode, created_at, updated_at)
                  VALUES ('{a1}','{p}','{s}','{t1}',1,'RUNNING','EXACT','claude/sonnet','ANY','BALANCED',0,0),
                         ('{a2}','{p}','{s}','{t2}',2,'RUNNING','EXACT','claude/sonnet','ANY','BALANCED',0,0);
              INSERT INTO agent_runs (id, agent_id, seq, provider_id, model_id, status, started_at)
                  VALUES ('{r1}','{a1}',1,'anthropic','claude/sonnet','RUNNING',0), ('{r2}','{a2}',1,'anthropic','claude/sonnet','RUNNING',0);",
         ))
         .unwrap();
-
-    let started = symphony(&home).args(["daemon", "start"]).output().unwrap();
-    assert!(started.status.success());
 
     // 1. Con el slot libre corre al instante y queda registrada con `HOOK_HOLD`.
     let (out, _) = pre_tool(&home, &a1, &r1, "u1", "pnpm build");
