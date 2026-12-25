@@ -3,6 +3,7 @@
 > One terminal to direct all your coding agents.
 
 [![CI](https://github.com/Vakyro/symphony-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/Vakyro/symphony-cli/actions/workflows/ci.yml)
+![Status: v0.10.1](https://img.shields.io/badge/status-v0.10.1-brightgreen)
 ![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-blue)
 ![MIT license](https://img.shields.io/badge/license-MIT-green)
 
@@ -55,6 +56,8 @@ cargo install --path crates/cli --locked
 cargo install --path crates/daemon --locked
 ```
 
+To update, close Symphony, run `symphony daemon stop` in your open projects and run the same commands again.
+
 ## Use
 
 ```bash
@@ -65,7 +68,8 @@ symphony
 - **Chat with any model and switch mid-conversation.** `Tab` finds a model by name. The next one receives the conversation, the `git status` and the diff.
 - **Launch agents in parallel** with `/spawn <task>`. Each one works in its own worktree and branch.
 - **Plan and split a big task** with `/orchester <what>`. Nothing runs until you approve the plan.
-- **Message a busy agent.** If its CLI only listens between turns, the message waits and goes in next.
+- **Message a busy agent.** If its CLI only listens between turns, the message waits and goes in next. The queue is kept on disk, so it survives closing Symphony.
+- **See how much quota is left** with `symphony usage --live`: real figures for Claude, Codex, Antigravity and Copilot. Kimi, OpenCode and Junie don't report theirs, so it shows the tokens Symphony counted in the last 24 h, marked as estimated.
 - **Attach files** by dragging them into the terminal, and preview images, Markdown, PDF and Office files with `/ver <file>`.
 - **Talk outside your projects** with `symphony talk`.
 - `Esc` interrupts the turn without closing the chat. `F1` lists every shortcut.
@@ -88,7 +92,7 @@ This reflects our own review from [late 2026](docs/research/prevalidacion.md); t
 
 ## Privacy
 
-No telemetry, no server and no proxy: each official CLI uses its own login. One exception, only when you ask for it: `symphony usage --live`, `symphony providers` and the providers screen use your local Claude token and the one from `gh` (for Copilot) to query your own quota. They are never stored or logged. `SYMPHONY_NO_LIVE_QUOTAS=1` turns that off.
+No telemetry, no server and no proxy: each official CLI uses its own login. One exception, only when you ask for it: `symphony usage --live`, `symphony providers` and the providers screen use your local Claude token and the one from `gh` (for Copilot) to query your own quota (Codex's own CLI answers for Codex). They are never stored or logged. `SYMPHONY_NO_LIVE_QUOTAS=1` turns that off.
 
 ## Contributing
 

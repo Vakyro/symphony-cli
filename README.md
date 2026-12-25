@@ -9,9 +9,9 @@
 ![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-blue)
 ![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)
 
-Abres `symphony` en cualquier carpeta, conversas con Claude Code, Codex, Kimi Code, Antigravity, Copilot, OpenCode, Junie u Ollama y puedes pasar de uno a otro a mitad de conversación sin repetir nada. Con el harness de Symphony (por defecto) todos los modelos trabajan con las mismas herramientas.
+Abres `symphony` en cualquier carpeta, conversas con Claude Code, Codex, Kimi Code, Antigravity, Copilot, OpenCode, Junie u Ollama y puedes pasar de uno a otro a mitad de conversación sin repetir nada. Con el harness de Symphony (por defecto) Claude Code, Codex, Kimi Code, Copilot y OpenCode trabajan con las mismas herramientas; Antigravity y Junie usan las suyas, y Ollama por ahora solo conversa.
 
-Symphony es un runtime local, escrito en Rust, que coordina los CLIs oficiales de IA para código desde una sola terminal. Hoy funcionan **Claude Code, Codex, Kimi Code, Antigravity (`agy`), Copilot y OpenCode**. Los últimos cuatro llegaron en P11: el cambio de proveedor con handoff está probado con CLIs reales, pero sus skills nativas aún no funcionan en el chat y cada uno tiene sus límites de permisos (ver el [QUICKSTART](QUICKSTART.md#proveedores-y-permisos)).
+Symphony es un runtime local, escrito en Rust, que coordina los CLIs oficiales de IA para código desde una sola terminal. Hoy funcionan **Claude Code, Codex, Kimi Code, Antigravity (`agy`), Copilot, OpenCode, Junie y Ollama**. Las skills nativas solo funcionan en el chat con Claude y Codex, y cada proveedor tiene sus límites de permisos (ver el [QUICKSTART](QUICKSTART.md#proveedores-y-permisos)).
 
 ![Gemini crea un archivo y Claude lo continúa sin que se le explique nada](docs/assets/relevo.gif)
 
@@ -29,7 +29,7 @@ MODELO  = quien lo ejecuta ahora mismo            → se puede cambiar
 Si Claude se queda sin cuota a media tarea, Symphony le pasa el mismo agente a Codex con un checkpoint que se fue construyendo mientras trabajaba. Codex continúa desde ahí sin que le vuelvas a explicar nada.
 
 > [!NOTE]
-> **v0.10: camino a v1.0.** Instala, abre `symphony` y conversa. El roadmap está en [`docs/progress/STATUS.md`](docs/progress/STATUS.md) y el detalle completo en [`PLAN.md`](PLAN.md).
+> **v0.10.1: camino a v1.0.** Instala, abre `symphony` y conversa. Lo nuevo de cada versión está en el [CHANGELOG](CHANGELOG.md). El roadmap está en [`docs/progress/STATUS.md`](docs/progress/STATUS.md) y el detalle completo en [`PLAN.md`](PLAN.md).
 
 ---
 
@@ -43,7 +43,8 @@ La vista inicial de `symphony` es un chat agéntico, como el de Claude Code o Co
 - **Teclas de siempre.** Cursor y borrado por palabras, `Alt+Enter` para una línea nueva, `↑` trae tus mensajes anteriores, `Tab` busca un modelo por nombre, `Esc` interrumpe el turno sin cerrar el chat y `F1` muestra todos los atajos.
 - **Se lee como texto.** Las respuestas en Markdown se muestran formateadas (títulos, listas, código y negritas).
 - **No se traba la máquina.** Las compilaciones y los tests hacen fila, también los del `shell` propio de Symphony, y cada uno usa los procesos que caben en tu RAM.
-- **Mensajes a un agente ocupado.** Si su CLI solo escucha entre turnos, el mensaje espera y entra en el siguiente.
+- **Mensajes a un agente ocupado.** Si su CLI solo escucha entre turnos, el mensaje espera y entra en el siguiente. La cola se guarda en disco: si Symphony se cierra antes, el mensaje se entrega al volver a abrirlo.
+- **Cuánta cuota te queda.** `symphony usage --live` consulta la cuota real de Claude, Codex, Antigravity y Copilot. Kimi, OpenCode y Junie no la informan: para ellos muestra los tokens que Symphony contó en las últimas 24 h, marcados como estimados.
 - **Archivos.** Arrástralos a la terminal para adjuntarlos; `/ver <archivo>` muestra imágenes, Markdown, PDF y Office sin salir.
 - **Fuera de tus proyectos.** `symphony talk [nombre]` abre una conversación suelta, también con un modelo local de Ollama.
 - **Copiar y exportar.** `Ctrl+Y` copia la respuesta, `F2` activa el modo de selección y `Ctrl+E` exporta la conversación completa a Markdown en `.symphony/exports/`.
@@ -73,7 +74,7 @@ En la misma investigación revisamos las herramientas que ya existen (Claude Squ
  ├── Event bus ..... hooks de cada CLI normalizados a un solo stream
  ├── Checkpoints ... incrementales, escritos antes de fallar, no después
  ├── Handoff ....... arma el prompt para el siguiente modelo (con la conversación)
- ├── Adapters ...... Claude Code · Codex · Kimi · Antigravity · Copilot · OpenCode
+ ├── Adapters ...... Claude Code · Codex · Kimi · Antigravity · Copilot · OpenCode · Junie · Ollama
  ├── Scheduler ..... clases de operación 0–4, cola explicada y límites del SO (P08)
  ├── Multiagente ... DAG de dependencias, validación por niveles e integración a `symphony/chat` (P08)
  └── Context engine  handoff comprimido y MCP de contexto (P09)
@@ -89,7 +90,7 @@ En la misma investigación revisamos las herramientas que ya existen (Claude Squ
 - **Un worktree por agente.** Nunca dos agentes en la misma carpeta.
 - **El trabajo pesado se agenda.** Las llamadas de red corren en paralelo; los builds y tests se limitan.
 - **Reglas antes que ML.** El router, el scheduler y los parsers son deterministas. No hay LLM en el camino crítico.
-- **Local y privado.** Sin telemetría, sin servidor y sin proxy: cada CLI oficial maneja su propio login. Una excepción, solo cuando la pides: `symphony usage --live`, `symphony providers` y la pantalla de Proveedores usan tu token local de Claude y el de `gh` (para Copilot) para consultar tu propia cuota; no se guardan ni se registran, y `SYMPHONY_NO_LIVE_QUOTAS=1` lo apaga.
+- **Local y privado.** Sin telemetría, sin servidor y sin proxy: cada CLI oficial maneja su propio login. Una excepción, solo cuando la pides: `symphony usage --live`, `symphony providers` y la pantalla de Proveedores usan tu token local de Claude y el de `gh` (para Copilot) para consultar tu propia cuota (la de Codex la responde su propio CLI); no se guardan ni se registran, y `SYMPHONY_NO_LIVE_QUOTAS=1` lo apaga.
 
 **Qué no es:** no reemplaza a Claude Code ni a Codex, no es un proxy ni un SaaS y no es un enjambre autónomo sin control.
 
@@ -115,6 +116,7 @@ En la misma investigación revisamos las herramientas que ya existen (Claude Squ
 | P15.5 · Cambios de rumbo | Daemon y estado **por proyecto**, acceso local total, modelos al día, **harness de Symphony** (mismas herramientas para todos los modelos), proyectos que no son código | ✅ p155-done |
 | P13 · Endurecimiento → **v0.9** | Seguridad, fuzzing, recuperación, rendimiento y disco, docs (mdBook), release en dry run | ✅ **v0.9.0** |
 | P23–P24 · Ligero y confiable → **v0.10** | Chat nuevo, cola de comandos pesados para todos los CLIs, cuotas reales, Junie y Ollama, adjuntos y vista previa, `symphony talk` | ✅ **v0.10.0** |
+| P25 · Cola y cuotas → **v0.10.1** | Mensajes en cola que sobreviven a un cierre, agentes que se recuperan, cuota de Codex por su CLI | ✅ **v0.10.1** |
 | P16 · Validación final → **v1.0** | Checklist de aceptación, E2E, benchmark, validación por tipo de proyecto | 🟡 en curso |
 
 El detalle, paso por paso, está en [`PLAN.md`](PLAN.md).
@@ -147,7 +149,7 @@ curl -LsSf https://github.com/Vakyro/symphony-cli/releases/latest/download/symph
 curl -LsSf https://github.com/Vakyro/symphony-cli/releases/latest/download/symphony-daemon-installer.sh | sh
 ```
 
-Después, `cd /tu/proyecto` y `symphony`.
+Después, `cd /tu/proyecto` y `symphony`. Para actualizar, cierra Symphony, corre `symphony daemon stop` en tus proyectos abiertos y repite los mismos comandos.
 
 Necesitas al menos uno de los CLIs instalado y con sesión iniciada. Cada proyecto tiene su propio daemon y su estado en `<proyecto>/.symphony/`; si venías de antes, corre `symphony migrate split` una vez.
 
