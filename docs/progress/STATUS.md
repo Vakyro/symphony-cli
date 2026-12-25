@@ -1,5 +1,7 @@
 # STATUS — Symphony CLI
 
+**2026-12-24 (P23):** rama `phase/p23-rapido-ligero-intuitivo` (p22 + release v0.9.0 + A3 adjuntos + A4 cuotas, que estaban sin integrar). Menos RAM (cola para el `shell` del harness y tope de procesos por compilación), chat nuevo, reanudación automática. Plan y evidencia: `PLAN-P23-2026-12-24.md`; decisiones: ADR-0027. Sin push ni merge a `main`.
+
 **2026-12-09 (P22):** rama `phase/p22-multimodal-junie-ollama` (desde p21). Fase 0 hecha (gate 879/879). Fase 1 hecha: specs de cuota en `docs/quotas/README.md` (Claude, Codex, Copilot por HTTP; Antigravity por `agy usage --json`; Junie sin endpoint). contrato de adjuntos (`core::Attachment`, `SpawnRequest.attachments`, `frame_attachments`), ADR-0026, esqueletos de los adapters Junie y Ollama registrados. Ola 1 integrada (2026-12-10): A2 Junie (presto) y A1 Ollama (andante) unidos a p22, gate 900/900. Codex sin créditos en el workspace JinichLab («workspace is out of credits»): A4 pasa a Antigravity Gemini. Siguiente: Ola 2 (A3 adjuntos, A4 cuotas). Plan: `docs/progress/PLAN-P22-2026-12-09.md`.
 
 **2026-12-03 (P21):** rama `phase/p21-chat-y-agentes-efimeros`: chat con `/` y `@`, agentes efímeros en barra lateral, Laya bajo demanda. Detalle: `PLAN-ACTUALIZACION-2026-12-03.md`. Sin merge a `main`.

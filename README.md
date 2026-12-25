@@ -34,6 +34,9 @@ La vista inicial de `symphony` es un chat agéntico, como el de Claude Code o Co
 - **Cambia de proveedor a mitad de conversación.** Elige otro modelo al enviar un mensaje y el nuevo proveedor recibe la conversación, el `git status` y el diff del worktree. Si un proveedor se queda sin cuota, el chat pasa solo al siguiente. También hay una política opcional por umbral de tokens, apagada por defecto.
 - **Tu trabajo queda en git.** El chat vive en su propio worktree, en la rama `symphony/chat`, con un commit por turno cuando hubo cambios.
 - **Skills nativas.** `/skill` en Claude y `$skill` en Codex funcionan dentro del chat, con autocompletado al escribir `/` o `$`. Una skill escrita para un proveedor no se traduce al otro, y lo que una skill deja en el contexto de la sesión no viaja en un cambio.
+- **Teclas de siempre.** Cursor y borrado por palabras, `Alt+Enter` para una línea nueva, `↑` trae tus mensajes anteriores, `Tab` busca un modelo por nombre, `Esc` interrumpe el turno sin cerrar el chat y `F1` muestra todos los atajos.
+- **Se lee como texto.** Las respuestas en Markdown se muestran formateadas (títulos, listas, código y negritas).
+- **No se traba la máquina.** Las compilaciones y los tests hacen fila, también los del `shell` propio de Symphony, y cada uno usa los procesos que caben en tu RAM.
 - **Copiar y exportar.** `Ctrl+Y` copia la respuesta, `F2` activa el modo de selección y `Ctrl+E` exporta la conversación completa a Markdown en `.symphony/exports/`.
 - **Se abre desde cualquier carpeta** una vez instalado con `cargo install` (ver [`QUICKSTART.md`](QUICKSTART.md)).
 
