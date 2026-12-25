@@ -142,8 +142,9 @@ fn member_names(root: &Path) -> Vec<String> {
     out
 }
 
-/// Borra las huellas de esos paquetes (`<perfil>/.fingerprint/<nombre>-<hash>`, también bajo
-/// `<triple>/`): Cargo los vuelve a compilar y conserva las dependencias.
+/// Borra las huellas de esos paquetes: Cargo los vuelve a compilar y conserva las dependencias.
+/// Están en `<perfil>/.fingerprint/<nombre>-<hash>` y, en Cargo más nuevo (visto en 1.101), en
+/// `<perfil>/build/<nombre>/<hash>/fingerprint`. El perfil puede ir bajo `<triple>/`.
 fn forget_members(build_dir: &Path, names: &[String]) -> std::io::Result<()> {
     let subdirs = |d: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(d)
@@ -155,23 +156,23 @@ fn forget_members(build_dir: &Path, names: &[String]) -> std::io::Result<()> {
             })
             .unwrap_or_default()
     };
+    let is_member = |entry: &Path| {
+        let name = entry
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let without_hash = name.rsplit_once('-').map_or("", |(n, _)| n);
+        names.iter().any(|m| *m == name || m == without_hash)
+    };
     let profiles = subdirs(build_dir);
     let nested: Vec<PathBuf> = profiles.iter().flat_map(|d| subdirs(d)).collect();
-    for prints in profiles
-        .iter()
-        .chain(&nested)
-        .map(|d| d.join(".fingerprint"))
-        .filter(|d| d.is_dir())
-    {
-        for entry in subdirs(&prints) {
-            let ours = entry
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.rsplit_once('-'))
-                .is_some_and(|(name, _)| names.iter().any(|m| m == name));
-            if ours {
-                std::fs::remove_dir_all(&entry)?;
-            }
+    for profile in profiles.iter().chain(&nested) {
+        for entry in [".fingerprint", "build"]
+            .iter()
+            .flat_map(|d| subdirs(&profile.join(d)))
+            .filter(|e| is_member(e))
+        {
+            std::fs::remove_dir_all(&entry)?;
         }
     }
     Ok(())
@@ -333,8 +334,10 @@ mod tests {
         };
         // Los dos existen antes de compilar: las fuentes de `adagio` son más viejas que el binario.
         let (a, b) = (make("allegro"), make("adagio"));
+        // El `cargo` que corre los tests, para poder probar otra versión.
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| env!("CARGO").into());
         let run = |wt: &Path, env: &[(String, String)]| {
-            let out = std::process::Command::new(env!("CARGO"))
+            let out = std::process::Command::new(&cargo)
                 .args(["run", "-q", "--offline"])
                 .current_dir(wt)
                 .envs(env.iter().cloned())

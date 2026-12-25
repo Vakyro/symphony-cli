@@ -82,10 +82,34 @@ fn inline(text: &str, base: Style, theme: &Theme, out: &mut Vec<Cell>) {
                 continue;
             }
         }
+        // `[texto](destino)`: se lee el texto; el destino solo si es una página (la ruta de un
+        // archivo local no aporta y ocupa tres líneas).
+        if c == '['
+            && let Some((label, target, after)) = link(rest)
+        {
+            let style = base
+                .patch(fg(theme.accent))
+                .add_modifier(Modifier::UNDERLINED);
+            out.extend(label.chars().map(|c| (c, style)));
+            if target.starts_with("http") && target != label {
+                out.extend(format!(" ({target})").chars().map(|c| (c, fg(theme.muted))));
+            }
+            rest = after;
+            prev = ' ';
+            continue;
+        }
         out.push((c, base));
         prev = c;
         rest = &rest[c.len_utf8()..];
     }
+}
+
+/// `[texto](destino)` al inicio de `s`: texto, destino y lo que sigue.
+fn link(s: &str) -> Option<(&str, &str, &str)> {
+    let (label, rest) = s.strip_prefix('[')?.split_once("](")?;
+    let (target, after) = rest.split_once(')')?;
+    (!label.is_empty() && !label.contains(['[', ']']) && !target.is_empty())
+        .then_some((label, target, after))
 }
 
 /// Largo del prefijo de lista (`- `, `* `, `12. `) de una línea ya sin sangría.
@@ -189,6 +213,20 @@ mod tests {
             "snake*case*x",
             "#hashtag",
         ] {
+            assert_eq!(plain(s, 40), [s]);
+        }
+    }
+
+    #[test]
+    fn links_show_their_text_and_only_web_targets() {
+        assert_eq!(
+            plain(
+                "ver [ideas.md](file:///C:/x/ideas.md) y [docs](https://a.b/c).",
+                80
+            ),
+            ["ver ideas.md y docs (https://a.b/c)."]
+        );
+        for s in ["a[0](b", "[x] (y)", "[](z)"] {
             assert_eq!(plain(s, 40), [s]);
         }
     }

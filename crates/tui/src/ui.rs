@@ -1101,7 +1101,9 @@ fn tool_line(t: &Value, width: usize) -> Line<'static> {
         _ => ("…", current_theme().warn),
     };
     let cmd = t["command"].as_str().unwrap_or("").replace('\n', " ");
+    // `mcp__symphony-context__read` es la herramienta `read` del harness.
     let tool = t["tool"].as_str().unwrap_or("?");
+    let tool = tool.rsplit("__").next().unwrap_or(tool);
     let room = width.saturating_sub(tool.chars().count() + 6);
     let cmd: String = cmd.chars().take(room).collect();
     Line::from(vec![
