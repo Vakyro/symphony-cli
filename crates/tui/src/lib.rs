@@ -6,6 +6,7 @@ pub mod app;
 pub mod branches;
 pub mod heatmap;
 pub mod io;
+pub mod markdown;
 pub mod markers;
 pub mod mascot;
 pub mod orchester;
@@ -15,7 +16,7 @@ pub mod theme;
 pub mod ui;
 
 use std::collections::VecDeque;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -26,6 +27,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
 use app::{App, Msg, SelectPhase};
+
+/// Lo más seguido que se releen los datos del daemon y que se mueve el indicador.
+const REFRESH_EVERY: Duration = Duration::from_millis(150);
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -221,6 +225,7 @@ where
         ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste);
     let result = async {
         let mut mouse_on = true;
+        let mut refreshed = Instant::now();
         let mut pending = app.start();
         loop {
             for call in pending.drain(..) {
@@ -259,9 +264,16 @@ where
                 app.copy = Some(text);
                 copy_pending(&mut app);
             }
+            // Un evento se refleja en cuanto se puede, sin esperar al tick de 1 s, pero a lo sumo
+            // cada `REFRESH_EVERY`: una ráfaga no se vuelve una ráfaga de consultas.
+            if app.wants_refresh() && refreshed.elapsed() >= REFRESH_EVERY {
+                refreshed = Instant::now();
+                pending = app.flush();
+                continue;
+            }
             // Mientras el agente trabaja se redibuja ~7 veces por segundo (el indicador gira).
-            let received = if app.animating() {
-                match tokio::time::timeout(Duration::from_millis(150), rx.recv()).await {
+            let received = if app.animating() || app.wants_refresh() {
+                match tokio::time::timeout(REFRESH_EVERY, rx.recv()).await {
                     Ok(m) => m,
                     Err(_) => {
                         app.frame = app.frame.wrapping_add(1);

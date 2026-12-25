@@ -120,7 +120,11 @@ pub struct Completion {
 
 /// Comandos de Symphony que se escriben en el chat con `/`. Lo demás que empiece con `/` va al
 /// modelo (las skills de Claude).
-pub const CHAT_COMMANDS: [(&str, &str); 18] = [
+pub const CHAT_COMMANDS: [(&str, &str); 20] = [
+    (
+        "modelo",
+        "elige el modelo del próximo mensaje (también Tab)",
+    ),
     ("spawn", "lanza un agente: /spawn [modelo] <tarea>"),
     ("orchester", "planea una tarea y la reparte entre agentes"),
     ("agente", "abre un agente: /agente <nombre>"),
@@ -138,11 +142,14 @@ pub const CHAT_COMMANDS: [(&str, &str); 18] = [
     ("skills", "skills compartidas"),
     ("mcp", "servidores MCP compartidos"),
     ("stats", "uso de tokens y contexto"),
+    ("ayuda", "atajos de teclado"),
     ("salir", "cierra Symphony"),
 ];
 
 /// Nombres de antes (en inglés) que siguen funcionando con `/`, sin salir en el desplegable.
-const COMMAND_ALIASES: [&str; 17] = [
+const COMMAND_ALIASES: [&str; 19] = [
+    "model",
+    "help",
     "agent",
     "new",
     "providers",
@@ -163,7 +170,7 @@ const COMMAND_ALIASES: [&str; 17] = [
 ];
 
 /// Comandos que necesitan algo después: Enter en el desplegable solo los completa.
-const COMMANDS_WITH_ARGS: [&str; 3] = ["spawn", "orchester", "agente"];
+const COMMANDS_WITH_ARGS: [&str; 4] = ["spawn", "orchester", "agente", "modelo"];
 
 /// A qué responde una llamada IPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +192,7 @@ pub enum Req {
     Processes,
     Control,
     Send,
+    Interrupt,
     Switch,
     Attach,
     Export,
@@ -617,6 +625,11 @@ impl AgentView {
         }
     }
 
+    /// Tiene un turno en curso (o esperando su lugar en la cola de comandos pesados).
+    pub fn busy(&self) -> bool {
+        matches!(self.state(), "RUNNING" | "WAITING_RESOURCE" | "TESTING")
+    }
+
     pub fn state(&self) -> &str {
         self.inspect["agent"]["state"].as_str().unwrap_or("")
     }
@@ -735,6 +748,14 @@ pub struct App {
     /// El chat del proyecto (`None` hasta que exista: nace con el primer mensaje).
     pub chat: Option<AgentView>,
     pub chat_input: String,
+    /// Caracteres entre el cursor y el final de `chat_input` (0 = al final).
+    pub chat_back: usize,
+    /// Mensaje propio que se está releyendo con ↑ (0 = el último) y el borrador que tapó.
+    recall: Option<(usize, String)>,
+    /// Lo que se estaba escribiendo al abrir el buscador de modelos con Tab.
+    draft: Option<String>,
+    /// Un `Ctrl+C` en el chat avisa; el segundo seguido sale.
+    quit_armed: bool,
     /// Modelo para el próximo mensaje del chat (Tab lo cambia).
     pub chat_model: Option<String>,
     /// Líneas por encima del final que se está mirando (0 = lo más nuevo).
@@ -841,6 +862,10 @@ impl App {
             agent: None,
             chat: None,
             chat_input: String::new(),
+            chat_back: 0,
+            recall: None,
+            draft: None,
+            quit_armed: false,
             chat_model: None,
             chat_scroll: 0,
             frame: 0,
@@ -888,6 +913,19 @@ impl App {
             self.inflight = self.inflight.saturating_sub(1);
         }
         let calls = self.handle(msg);
+        self.inflight += calls.len();
+        calls
+    }
+
+    /// Llegó un evento y hay lugar para releer lo que está en pantalla.
+    pub fn wants_refresh(&self) -> bool {
+        self.dirty && self.loaded() && self.connected && self.inflight == 0
+    }
+
+    /// Relee ya lo que está en pantalla (el loop limita la frecuencia).
+    pub fn flush(&mut self) -> Vec<Call> {
+        self.dirty = false;
+        let calls = self.refresh();
         self.inflight += calls.len();
         calls
     }
@@ -971,7 +1009,7 @@ impl App {
     /// La vista de agente que está en pantalla: la del chat o la de un agente.
     /// ¿Hay algo trabajando que se anima en pantalla? El loop redibuja rápido solo entonces.
     pub fn animating(&self) -> bool {
-        self.screen == Screen::Chat && self.chat.as_ref().is_some_and(|c| c.state() == "RUNNING")
+        self.screen == Screen::Chat && self.chat.as_ref().is_some_and(AgentView::busy)
     }
 
     /// Ticks de 1 s desde que arrancó la app (la animación de la mascota avanza con él).
@@ -1260,8 +1298,7 @@ impl App {
             Msg::Resize => Vec::new(),
             Msg::Paste(text) => {
                 if self.screen == Screen::Chat {
-                    self.chat_input
-                        .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                    self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
                 }
                 Vec::new()
             }
@@ -1619,6 +1656,10 @@ impl App {
                 let path = v["path"].as_str().unwrap_or("?");
                 self.info(format!("Conversación exportada: {path}"));
             }
+            Req::Interrupt => {
+                self.info("Turno interrumpido. El chat sigue: escribe lo siguiente.");
+                return self.refresh();
+            }
             Req::Send => {
                 self.info("Mensaje enviado.");
                 return self.refresh();
@@ -1698,8 +1739,17 @@ impl App {
         if key.code == KeyCode::Char('\n') && self.screen != Screen::Chat {
             return self.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         }
+        let quit_armed = std::mem::take(&mut self.quit_armed);
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            self.quit = true;
+            // En el chat, un Ctrl+C suelto no cierra: borra lo escrito o pide repetirlo.
+            if self.screen != Screen::Chat || quit_armed || !self.connected {
+                self.quit = true;
+            } else if self.chat_input.is_empty() {
+                self.quit_armed = true;
+                self.info("Ctrl+C otra vez para salir. Los agentes siguen trabajando.");
+            } else {
+                self.set_input(String::new());
+            }
             return Vec::new();
         }
         // Una tecla nueva reemplaza el aviso anterior.
@@ -1708,16 +1758,15 @@ impl App {
         if self.screen != Screen::Chat {
             self.chat_merge_armed = false;
         }
-        if key.code == KeyCode::Char('?')
-            && !matches!(
-                self.screen,
-                Screen::Agent
-                    | Screen::FirstRun
-                    | Screen::NewAgent
-                    | Screen::ProviderSetup
-                    | Screen::Help
-            )
-        {
+        // En el chat `?` es ayuda solo con el cuadro vacío: si no, no se podría preguntar nada.
+        let asks_help = key.code == KeyCode::F(1)
+            || (key.code == KeyCode::Char('?')
+                && (self.screen != Screen::Chat || self.chat_input.is_empty())
+                && !matches!(
+                    self.screen,
+                    Screen::Agent | Screen::FirstRun | Screen::NewAgent | Screen::ProviderSetup
+                ));
+        if asks_help && self.screen != Screen::Help {
             self.help_from = Some(self.screen);
             self.screen = Screen::Help;
             return Vec::new();
@@ -1906,6 +1955,22 @@ impl App {
     /// Vacío si no hay nada que completar o si se cerró con Esc (hasta que cambie lo escrito).
     pub fn completions(&self) -> (String, Vec<Completion>) {
         let input = self.chat_input.as_str();
+        // Con el cursor en medio del texto se está corrigiendo, no completando.
+        if self.chat_back > 0 {
+            return (String::new(), Vec::new());
+        }
+        if let Some(rest) = input.strip_prefix("/modelo ")
+            && self.skill_dismissed.as_deref() != Some(input)
+        {
+            let needle = rest.trim().to_lowercase();
+            let mut models = self.model_completions();
+            // Cada palabra filtra: «opus claude» encuentra `claude/opus`.
+            models.retain(|c| {
+                let label = c.label.to_lowercase();
+                needle.split_whitespace().all(|w| label.contains(w))
+            });
+            return ("Modelo del próximo mensaje".into(), models);
+        }
         if self.skill_dismissed.as_deref() == Some(input) || input.ends_with(char::is_whitespace) {
             return (String::new(), Vec::new());
         }
@@ -2031,6 +2096,7 @@ impl App {
         self.chat_input.truncate(start);
         self.chat_input.push_str(&c.insert);
         self.chat_input.push(' ');
+        self.chat_back = 0;
         self.skill_sel = 0;
     }
 
@@ -2046,6 +2112,174 @@ impl App {
             .map(str::to_string)
     }
 
+    // --- el cuadro de mensaje ---------------------------------------------
+
+    fn set_input(&mut self, text: String) {
+        self.chat_input = text;
+        self.chat_back = 0;
+        self.skill_sel = 0;
+        self.recall = None;
+    }
+
+    /// Posición del cursor en bytes.
+    pub fn cursor(&self) -> usize {
+        let s = &self.chat_input;
+        let from_end = self.chat_back.min(s.chars().count());
+        s.char_indices()
+            .rev()
+            .nth(from_end.wrapping_sub(1))
+            .map_or(s.len(), |(i, _)| i)
+    }
+
+    fn insert(&mut self, text: &str) {
+        let at = self.cursor();
+        self.chat_input.insert_str(at, text);
+        self.skill_sel = 0;
+        self.recall = None;
+    }
+
+    /// Dónde empieza la palabra que está a la izquierda del cursor.
+    fn word_left(&self) -> usize {
+        let left = &self.chat_input[..self.cursor()];
+        left.trim_end()
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(0, |(i, c)| i + c.len_utf8())
+    }
+
+    fn move_to(&mut self, byte: usize) {
+        self.chat_back = self.chat_input[byte..].chars().count();
+    }
+
+    fn delete_from(&mut self, start: usize) {
+        let end = self.cursor();
+        self.chat_input.replace_range(start..end, "");
+        self.skill_sel = 0;
+        self.recall = None;
+    }
+
+    /// Teclas de edición del cuadro. `false` si la tecla no edita.
+    fn edit_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let at = self.cursor();
+        let line_start = self.chat_input[..at].rfind('\n').map_or(0, |i| i + 1);
+        match key.code {
+            KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.insert("\n");
+            }
+            KeyCode::Char('j') if ctrl => self.insert("\n"),
+            KeyCode::Char('w') if ctrl => self.delete_from(self.word_left()),
+            KeyCode::Backspace if ctrl || alt => self.delete_from(self.word_left()),
+            KeyCode::Char('u') if ctrl => self.delete_from(line_start),
+            KeyCode::Char('a') if ctrl => self.move_to(line_start),
+            KeyCode::Home => self.move_to(line_start),
+            KeyCode::End => {
+                let end = self.chat_input[at..]
+                    .find('\n')
+                    .map_or(self.chat_input.len(), |i| at + i);
+                self.move_to(end);
+            }
+            KeyCode::Left if ctrl => self.move_to(self.word_left()),
+            KeyCode::Right if ctrl => {
+                let right = &self.chat_input[at..];
+                let word = right.len() - right.trim_start().len();
+                let end = right[word..]
+                    .find(char::is_whitespace)
+                    .map_or(self.chat_input.len(), |i| at + word + i);
+                self.move_to(end);
+            }
+            KeyCode::Left => {
+                self.chat_back = (self.chat_back + 1).min(self.chat_input.chars().count());
+            }
+            KeyCode::Right => self.chat_back = self.chat_back.saturating_sub(1),
+            KeyCode::Backspace => {
+                if let Some((i, _)) = self.chat_input[..at].char_indices().next_back() {
+                    self.delete_from(i);
+                }
+            }
+            KeyCode::Delete => {
+                if self.chat_back > 0 {
+                    self.chat_input.remove(at);
+                    self.chat_back -= 1;
+                }
+            }
+            KeyCode::Char(c) if !ctrl => self.insert(c.encode_utf8(&mut [0; 4])),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Los mensajes propios del chat, del más nuevo al más viejo y sin repetidos seguidos.
+    fn sent(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = self
+            .chat
+            .iter()
+            .flat_map(|c| c.messages.iter().rev())
+            .filter(|m| m["role"] == "USER")
+            .filter_map(|m| m["content"].as_str())
+            .filter(|t| !t.starts_with(crate::ui::HANDOFF_PROMPT))
+            .collect();
+        out.dedup();
+        out
+    }
+
+    /// ↑ trae el mensaje anterior; ↓ vuelve hacia lo que se estaba escribiendo.
+    fn recall(&mut self, older: bool) {
+        let (next, draft) = match (self.recall.take(), older) {
+            (None, true) => (Some(0), self.chat_input.clone()),
+            (None, false) => return,
+            (Some((i, d)), true) => (Some(i + 1), d),
+            (Some((i, d)), false) => (i.checked_sub(1), d),
+        };
+        let sent = self.sent();
+        let Some(i) = next else {
+            return self.set_input(draft);
+        };
+        let Some(i) = (!sent.is_empty()).then(|| i.min(sent.len() - 1)) else {
+            return;
+        };
+        let text = sent[i].to_string();
+        self.set_input(text);
+        self.recall = Some((i, draft));
+    }
+
+    /// Modelos utilizables para el buscador, con la cuota que se conoce de cada proveedor.
+    fn model_completions(&self) -> Vec<Completion> {
+        self.models
+            .iter()
+            .filter(|m| m["available"].as_bool().unwrap_or(false))
+            .filter_map(|m| {
+                let id = m["id"].as_str()?;
+                let provider = m["provider_id"].as_str().unwrap_or("");
+                let mark = if self.chat_model.as_deref() == Some(id) {
+                    "actual · "
+                } else {
+                    ""
+                };
+                let quota = self
+                    .quota_left(provider)
+                    .map_or_else(|| "cuota sin dato".to_string(), |q| format!("cuota {q} %"));
+                Some(Completion {
+                    insert: format!("/modelo {id}"),
+                    label: id.to_string(),
+                    desc: format!("{mark}{quota}"),
+                    command: true,
+                })
+            })
+            .collect()
+    }
+
+    /// Cuota restante (%) de un proveedor: la real si se consultó, si no la de su salud.
+    pub fn quota_left(&self, provider: &str) -> Option<i64> {
+        let p = self.providers.iter().find(|p| p["id"] == provider)?;
+        p["quota"]["min_remaining_pct"]
+            .as_f64()
+            .or_else(|| p["health"]["remaining"].as_f64().map(|r| r * 100.0))
+            .map(|q| q.round() as i64)
+    }
+
     fn chat_key(&mut self, key: KeyEvent) -> Vec<Call> {
         // Integrar a `main` pide dos veces Ctrl+G seguidas, sin otra tecla en medio.
         let armed = std::mem::take(&mut self.chat_merge_armed);
@@ -2055,6 +2289,9 @@ impl App {
             return calls;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if self.edit_key(key) {
+                return Vec::new();
+            }
             if key.code == KeyCode::Char('g') {
                 let root = self.root().to_string();
                 return vec![if armed {
@@ -2146,11 +2383,11 @@ impl App {
                     self.skill_sel = (self.skill_sel + 1).min(last);
                     return Vec::new();
                 }
-                KeyCode::Right | KeyCode::Tab => {
+                KeyCode::Right | KeyCode::Tab if self.chat_back == 0 => {
                     self.complete_with(&chosen);
                     return Vec::new();
                 }
-                KeyCode::Enter => {
+                KeyCode::Enter if key.modifiers.is_empty() => {
                     // Enter elige; si es un comando de Symphony sin argumentos, además lo corre.
                     self.complete_with(&chosen);
                     let line = self.chat_input.trim().to_string();
@@ -2161,11 +2398,18 @@ impl App {
                     return Vec::new();
                 }
                 KeyCode::Esc => {
-                    self.skill_dismissed = Some(self.chat_input.clone());
+                    // Buscador de modelos abierto con Tab: vuelve a lo que se estaba escribiendo.
+                    match self.draft.take() {
+                        Some(draft) => self.set_input(draft),
+                        None => self.skill_dismissed = Some(self.chat_input.clone()),
+                    }
                     return Vec::new();
                 }
                 _ => {}
             }
+        }
+        if key.code == KeyCode::Enter && !key.modifiers.is_empty() && self.edit_key(key) {
+            return Vec::new();
         }
         match key.code {
             KeyCode::F(2) => {
@@ -2176,36 +2420,47 @@ impl App {
                     "Modo selección: selecciona y copia con el ratón; la rueda no desplaza (F2 para volver)."
                 });
             }
-            // Ya no hay pantalla de inicio: Esc solo borra lo escrito.
-            KeyCode::Esc => self.chat_input.clear(),
+            // Esc: borra lo escrito; con el cuadro vacío, corta el turno en curso.
+            KeyCode::Esc if !self.chat_input.is_empty() => {
+                let draft = self.draft.take().unwrap_or_default();
+                self.set_input(draft);
+            }
+            KeyCode::Esc => {
+                if let Some(c) = self.chat.as_ref().filter(|c| c.busy()) {
+                    let interrupt =
+                        call(Req::Interrupt, "agent.interrupt", json!({ "agent": c.id }));
+                    self.info("Interrumpiendo…");
+                    return vec![interrupt];
+                }
+            }
             KeyCode::Enter => return self.chat_send(),
-            KeyCode::Tab | KeyCode::BackTab => {
+            // Tab busca un modelo por nombre; lo que se estaba escribiendo vuelve al elegir.
+            KeyCode::Tab => {
+                let draft = std::mem::take(&mut self.chat_input);
+                self.set_input("/modelo ".into());
+                self.draft = Some(draft);
+            }
+            KeyCode::BackTab => {
                 let models = self.available_models();
                 if !models.is_empty() {
                     let at = self
                         .chat_model
                         .as_ref()
                         .and_then(|m| models.iter().position(|x| x == m));
-                    let next = match at {
-                        Some(i) => cycle(i, models.len(), key.code == KeyCode::Tab),
-                        None => 0,
-                    };
+                    let next = at.map_or(0, |i| cycle(i, models.len(), true));
                     self.chat_model = models.get(next).cloned();
                 }
             }
-            KeyCode::Backspace => {
-                self.chat_input.pop();
-                self.skill_sel = 0;
-            }
-            KeyCode::Char(c) => {
-                self.chat_input.push(c);
-                self.skill_sel = 0;
-            }
-            KeyCode::Up => self.scroll_chat(1),
-            KeyCode::Down => self.scroll_chat(-1),
+            // Leyendo hacia atrás, las flechas desplazan; al final, traen los mensajes propios.
+            KeyCode::Up if self.chat_scroll > 0 => self.scroll_chat(1),
+            KeyCode::Down if self.chat_scroll > 0 => self.scroll_chat(-1),
+            KeyCode::Up => self.recall(true),
+            KeyCode::Down => self.recall(false),
             KeyCode::PageUp => self.scroll_chat(10),
             KeyCode::PageDown => self.scroll_chat(-10),
-            _ => {}
+            _ => {
+                self.edit_key(key);
+            }
         }
         Vec::new()
     }
@@ -2225,7 +2480,7 @@ impl App {
             let cmd = line.split_whitespace().next().unwrap_or("");
             if CHAT_COMMANDS.iter().any(|(name, _)| *name == cmd) || COMMAND_ALIASES.contains(&cmd)
             {
-                self.chat_input.clear();
+                self.set_input(String::new());
                 return self.run_command(line);
             }
         }
@@ -2233,7 +2488,9 @@ impl App {
         let next = match &self.chat {
             None => {
                 let Some(model) = model else {
-                    self.error("No hay modelos disponibles: habilita un proveedor (Esc, luego p).");
+                    self.error(
+                        "No hay modelos disponibles: habilita un proveedor con /proveedores.",
+                    );
                     return Vec::new();
                 };
                 call(
@@ -2261,7 +2518,7 @@ impl App {
                 ),
             },
         };
-        self.chat_input.clear();
+        self.set_input(String::new());
         self.chat_scroll = 0;
         vec![next]
     }
@@ -2277,7 +2534,7 @@ impl App {
             self.error("Ya hay un /orchester en curso: Enter lo lanza (con el plan listo) o Esc lo descarta.");
             return Vec::new();
         }
-        self.chat_input.clear();
+        self.set_input(String::new());
         self.info("Planeando… no se ejecuta nada hasta que apruebes el plan.");
         vec![call(
             Req::OrchesterPlan,
@@ -2345,6 +2602,21 @@ impl App {
                 self.new_agent.model = model.map(str::to_string);
                 self.create()
             }
+            "modelo" | "model" => {
+                let draft = self.draft.take().unwrap_or_default();
+                if self.available_models().iter().any(|m| m == rest) {
+                    self.chat_model = Some(rest.to_string());
+                    self.set_input(draft);
+                } else {
+                    self.error(format!("No hay un modelo disponible «{rest}»."));
+                }
+                Vec::new()
+            }
+            "ayuda" | "help" => {
+                self.help_from = Some(self.screen);
+                self.screen = Screen::Help;
+                Vec::new()
+            }
             "explain-route" | "explain" => self.open_explain(),
             "agent" | "agente" | "a" => {
                 let n = rest.trim_start_matches('#');
@@ -2364,7 +2636,16 @@ impl App {
                 }
             }
             "new" | "nuevo" | "spawn" => self.new_agent(),
-            "providers" | "proveedores" => self.go(Screen::Providers),
+            "providers" | "proveedores" => {
+                let mut calls = self.go(Screen::Providers);
+                // Lo guardado se ve ya; la cuota real (tarda unos segundos) lo reemplaza.
+                calls.push(call(
+                    Req::Providers,
+                    "providers.list",
+                    json!({ "live": true }),
+                ));
+                calls
+            }
             "recovery" => self.go(Screen::Recovery),
             "context" | "contexto" | "ctx" => self.open_context(),
             "skills" => self.go(Screen::SharedSkills),
