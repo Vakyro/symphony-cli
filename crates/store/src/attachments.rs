@@ -12,7 +12,7 @@ use symphony_core::{AgentId, Attachment, AttachmentKind, RunId};
 use crate::repo::RepoError;
 
 /// Un adjunto ya guardado en el object store (con `blake3`), y el `.txt` extraído si lo hubo.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MessageAttachment {
     pub attachment: Attachment,
     pub text_path: Option<PathBuf>,

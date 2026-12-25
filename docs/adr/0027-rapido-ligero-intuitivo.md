@@ -30,6 +30,8 @@ estados ni transiciones.
 
 ## 5. Las cuotas reales leen credenciales: excepción a A9
 
+> Desde ADR-0029 Codex sale de esta excepción: informa su cuota por su propio CLI.
+
 `CONSTRAINTS.md` A9 prohíbe leer tokens de los proveedores. P22.A4 (plan aprobado por Leo el
 2026-12-09, «Cuotas exactas») lee al vuelo el token de Claude y el de Codex para consultar el
 endpoint de uso de su propia cuenta. La excepción queda limitada a eso:

@@ -225,6 +225,18 @@ pub fn attach_to_providers(
     }
 }
 
+/// Uso contado por Symphony para un proveedor que no informa su cuota. Son tokens, no un
+/// porcentaje: sin conocer el tope, un porcentaje sería inventado.
+pub fn attach_estimate(quota: &mut Value, used_24h: &HashMap<String, i64>) {
+    if quota["source"] != "unknown" || quota["provider"] == "ollama" {
+        return;
+    }
+    let used = quota["provider"].as_str().and_then(|p| used_24h.get(p));
+    if let Some(n) = used.copied().filter(|n| *n > 0) {
+        quota["used_tokens_24h"] = json!(n);
+    }
+}
+
 /// Epoch actual en segundos UTC.
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -235,7 +247,7 @@ pub fn now_secs() -> i64 {
 /// Consulta en vivo (sin caché) la cuota de un proveedor.
 ///
 /// - `anthropic` → endpoint OAuth de Claude (`~/.claude/.credentials.json`)
-/// - `openai` → endpoint wham de Codex (`~/.codex/auth.json`)
+/// - `openai` → `codex app-server` (`account/rateLimits/read`)
 /// - `github` → endpoint interno de Copilot (`gh auth token`)
 /// - `google` → `agy usage --json`
 /// - `junie`, `opencode`, `ollama` y cualquier otro → `Unknown` / sin cuota
@@ -438,6 +450,26 @@ mod tests {
             assert!(snap.windows.is_empty(), "{p}");
             assert!(!snap.is_blocked_for_auto(None), "{p}");
         }
+    }
+
+    #[test]
+    fn only_a_provider_without_quota_gets_the_estimated_usage() {
+        let used = HashMap::from([
+            ("moonshot".to_string(), 1_200_000),
+            ("openai".to_string(), 50),
+            ("ollama".to_string(), 50),
+        ]);
+        let with = |provider: &str, source: QuotaSource| {
+            let mut snap = QuotaSnapshot::unknown(provider, 1);
+            snap.source = source;
+            let mut v = snap.to_ipc_json(None);
+            attach_estimate(&mut v, &used);
+            v["used_tokens_24h"].clone()
+        };
+        assert_eq!(with("moonshot", QuotaSource::Unknown), 1_200_000);
+        assert!(with("junie", QuotaSource::Unknown).is_null());
+        assert!(with("openai", QuotaSource::Cli).is_null());
+        assert!(with("ollama", QuotaSource::Unknown).is_null());
     }
 
     #[test]

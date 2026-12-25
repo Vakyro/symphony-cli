@@ -777,6 +777,11 @@ fn provider_detail(app: &App, p: &Value, lines: &mut Vec<Line<'static>>) {
             w["label"].as_str().unwrap_or("")
         )));
     }
+    if let Some(n) = p["quota"]["used_tokens_24h"].as_i64() {
+        lines.push(Line::raw(format!(
+            "  No informa su cuota · usados en 24 h según Symphony: {n} tokens"
+        )));
+    }
     let names: Vec<String> = p["model_names"]
         .as_array()
         .map(|a| a.iter().map(text).collect())

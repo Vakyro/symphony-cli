@@ -5,7 +5,8 @@
 //! (incluido en Windows 10+, macOS y Linux), pasando los encabezados sensibles por `stdin`
 //! (`--config -`) para que ningún token aparezca en los argumentos del proceso ni en logs.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -192,6 +193,58 @@ pub fn run_process(
         stdout,
         stderr,
     })
+}
+
+/// Lanza un servidor JSON por stdio, le manda `requests` y devuelve la línea cuyo `id` es
+/// `reply_id`. La entrada sigue abierta hasta la respuesta (cerrarla lo apagaría antes de
+/// contestar); luego se cierra para que termine solo y, si no lo hace, se mata.
+pub fn ask_json_lines(
+    program: &Path,
+    args: &[&str],
+    requests: &str,
+    reply_id: i64,
+    timeout: Duration,
+) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_window(&mut cmd);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::debug!(program = %program.display(), error = %e, "no se pudo lanzar proceso auxiliar de cuotas");
+            return None;
+        }
+    };
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let is_reply = serde_json::from_str::<serde_json::Value>(&line)
+                .is_ok_and(|v| v["id"].as_i64() == Some(reply_id));
+            if is_reply && tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let sent = stdin
+        .write_all(requests.as_bytes())
+        .and_then(|()| stdin.flush());
+    let reply = sent.ok().and_then(|()| rx.recv_timeout(timeout).ok());
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(CMD_POLL_MS));
+    }
+    reply
 }
 
 fn read_all_capped(pipe: impl Read, max_bytes: usize) -> String {

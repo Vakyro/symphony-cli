@@ -1047,10 +1047,14 @@ mod tests {
         let has_adapter = |_: &str| true;
         let cfg = HealthConfig::default();
 
-        // Codex sin créditos en workspace (`plan_type: team`, `has_credits: false`) → EXHAUSTED.
-        let codex_snap =
-            codex::parse_response(include_str!("../../../fixtures/quotas/codex.json"), 100)
-                .unwrap();
+        // Codex declara el workspace sin créditos → EXHAUSTED.
+        let codex_snap = codex::parse_response(
+            r#"{"id":2,"result":{"ordinaryUsageAllowed":false,"rateLimits":{
+                "primary":{"usedPercent":0,"windowDurationMins":300},
+                "rateLimitReachedType":"workspace_owner_credits_depleted"}}}"#,
+            100,
+        )
+        .unwrap();
         // Antigravity: Gemini Models al 5 % restante (bloqueado), Claude and GPT al 89 % (libre).
         let agy_snap = antigravity::parse_output(
             r#"{

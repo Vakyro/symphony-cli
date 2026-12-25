@@ -177,6 +177,13 @@ async fn recover(writer: &Writer, home: &Path) -> Result<(), DaemonError> {
         .handle()
         .write(Box::new(move |t| {
             let recovered = repo::interrupt_orphan_sessions(t, now_ms())?;
+            let released = repo::release_orphan_agents(t, now_ms())?;
+            if released > 0 {
+                tracing::warn!(
+                    agentes = released,
+                    "agentes cortados a media tarea; quedan listos para continuar"
+                );
+            }
             let _ = tx.send(recovered.len());
             Ok(())
         }))
@@ -460,6 +467,8 @@ pub async fn serve(home: &Path, shutdown: CancellationToken) -> Result<(), Daemo
         ),
     });
     let tracker = TaskTracker::new();
+    let restored = state.runtime.clone();
+    tokio::spawn(async move { restored.deliver_restored().await });
 
     let mut idle = Idle::default();
     let mut check = tokio::time::interval(IDLE_CHECK);
@@ -2239,11 +2248,47 @@ async fn usage_live(req: Request, state: &State) -> Response {
         });
     let snapshots = state.runtime.refresh_quotas(providers).await;
     let now_s = crate::quotas::now_secs();
-    let payload = match state.reader.lock() {
+    let mut payload = match state.reader.lock() {
         Ok(conn) => crate::quotas::list_to_ipc_json(&snapshots, Some(&conn), now_s),
         Err(_) => crate::quotas::list_to_ipc_json(&snapshots, None, now_s),
     };
+    let used = used_tokens_24h(state).await;
+    for quota in payload["quotas"].as_array_mut().into_iter().flatten() {
+        crate::quotas::attach_estimate(quota, &used);
+    }
     Response::ok(req.id, payload)
+}
+
+/// Tokens de las últimas 24 h por proveedor, sumando todos los proyectos: la cuota es de la
+/// cuenta, no de una carpeta. Un proyecto que no se puede leer se salta.
+async fn used_tokens_24h(state: &State) -> std::collections::HashMap<String, i64> {
+    let home = state.home.clone();
+    let since = now_ms() - DAY_MS;
+    tokio::task::spawn_blocking(move || {
+        let registry = symphony_core::SymphonyHome::user_for(&home)
+            .root()
+            .join("symphony.db");
+        let mut dbs: std::collections::BTreeSet<PathBuf> =
+            symphony_store::split::list_projects(&registry)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, root)| Path::new(&root).join(".symphony/symphony.db"))
+                .chain([symphony_core::SymphonyHome::at(&home).db_path()])
+                .filter_map(|p| p.canonicalize().ok())
+                .collect();
+        let mut used = std::collections::HashMap::new();
+        while let Some(db) = dbs.pop_first() {
+            let rows = SqliteConnection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .ok()
+                .and_then(|c| symphony_store::health::usage_since(&c, since).ok());
+            for u in rows.into_iter().flatten() {
+                *used.entry(u.provider_id).or_insert(0) += u.tokens_in + u.tokens_out;
+            }
+        }
+        used
+    })
+    .await
+    .unwrap_or_default()
 }
 
 fn usage_global(req: Request, state: &State) -> Response {
@@ -2415,9 +2460,17 @@ async fn providers_list(req: Request, state: &State) -> Response {
     let cfg = state.bus.health_config();
     let fresh = state.runtime.fresh_quotas();
     let now_s = crate::quotas::now_secs();
+    let used = if live || refresh {
+        used_tokens_24h(state).await
+    } else {
+        std::collections::HashMap::new()
+    };
     let listed = state.reader.lock().ok().map(|c| {
         crate::providers::list(&c, &cfg, now_ms()).map(|mut v| {
             crate::quotas::attach_to_providers(&mut v, &fresh, Some(&c), now_s);
+            for row in v.as_array_mut().into_iter().flatten() {
+                crate::quotas::attach_estimate(&mut row["quota"], &used);
+            }
             v
         })
     });

@@ -1,5 +1,7 @@
 # STATUS — Symphony CLI
 
+**2026-12-24 (P25):** rama `phase/p25-cola-y-cuotas` (desde `main`), versión 0.10.1. Mensajes en cola en SQLite (migración 011) que sobreviven al cierre del daemon; cuota de Codex por `codex app-server`, sin leer su token; plan `team` ya no sale agotado por error; uso estimado para Kimi, OpenCode y Junie. ADR-0029.
+
 **2026-12-24 (P24):** rama `phase/p24-confiable-y-completo` (desde p23), versión 0.10.0. Caché de Cargo con un dueño, cuota por cuenta, mensajes en cola, espera por RAM, cola para Antigravity y Junie, `symphony talk`, adjuntos y vista previa, daemon que se apaga sin uso. Medido con 6 agentes reales. Decisiones y cifras: ADR-0028. SYM-02, 04, 05 y 11 cerrados. Siguen: P20 (editor) y el cierre de P16 hacia v1.0.
 
 **2026-12-24 (P23):** rama `phase/p23-rapido-ligero-intuitivo` (p22 + release v0.9.0 + A3 adjuntos + A4 cuotas, que estaban sin integrar). Menos RAM (cola para el `shell` del harness y tope de procesos por compilación), chat nuevo, reanudación automática. Plan y evidencia: `PLAN-P23-2026-12-24.md`; decisiones: ADR-0027. Sin push ni merge a `main`.

@@ -474,6 +474,25 @@ erDiagram
     learning_samples {
         TEXT run_id PK
     }
+    message_attachments {
+        TEXT agent_id FK
+        TEXT run_id FK
+        INTEGER message_at
+        INTEGER seq
+        TEXT path
+        TEXT mime
+        TEXT kind
+        TEXT blob_hash FK
+        TEXT text_path
+        INTEGER created_at
+    }
+    queued_messages {
+        TEXT id PK
+        TEXT agent_id FK
+        TEXT text
+        TEXT attachments_json
+        INTEGER created_at
+    }
     sessions ||--|| projects : "project_id"
     worktrees ||--|| projects : "project_id"
     executor_changes ||--|| agents : "agent_id"
@@ -573,4 +592,8 @@ erDiagram
     model_suggestions ||--|| agents : "agent_id"
     model_suggestions ||--|| models : "current_model_id"
     model_suggestions ||--|| models : "suggested_model_id"
+    message_attachments ||--|| agents : "agent_id"
+    message_attachments }o--|| agent_runs : "run_id"
+    message_attachments ||--|| blobs : "blob_hash"
+    queued_messages ||--|| agents : "agent_id"
 ```

@@ -71,7 +71,7 @@ pub fn native_codex_in(dir: &Path) -> Option<PathBuf> {
 }
 
 /// El `codex.exe` nativo del paquete npm (evita el shim `.cmd`) o lo que haya en el PATH.
-fn find_codex() -> Option<PathBuf> {
+pub fn find_codex() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
         if cfg!(windows)
