@@ -1914,6 +1914,24 @@ impl App {
         ok
     }
 
+    /// La consola de Windows no avisa que algo se pegó: un archivo arrastrado llega tecla por tecla.
+    /// Al completarse al final del cuadro la ruta absoluta de un archivo que existe, pasa a adjunto.
+    fn absorb_dropped_file(&mut self) {
+        if self.chat_back > 0 || self.chat_input.starts_with('/') && !cfg!(unix) {
+            return;
+        }
+        let input = self.chat_input.as_str();
+        let start = match input.strip_suffix('"') {
+            Some(open) => open.rfind('"'),
+            None => Some(input.rfind(char::is_whitespace).map_or(0, |i| i + 1)),
+        };
+        let Some(start) = start else { return };
+        let token = input[start..].to_string();
+        if token.len() > 4 && self.attach_pasted(&token) {
+            self.chat_input.truncate(start);
+        }
+    }
+
     fn attach(&mut self, path: String) {
         if !self.attachments.contains(&path) {
             self.attachments.push(path);
@@ -2250,6 +2268,7 @@ impl App {
         self.chat_input.insert_str(at, text);
         self.skill_sel = 0;
         self.recall = None;
+        self.absorb_dropped_file();
     }
 
     /// Dónde empieza la palabra que está a la izquierda del cursor.

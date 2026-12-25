@@ -34,6 +34,25 @@ const HOOK_TIMEOUT_MARGIN: Duration = Duration::from_secs(5);
 /// Tiempo que se espera a las conexiones abiertas al apagar.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Sin clientes ni agentes durante este tiempo, el daemon se apaga: hay uno por proyecto y antes
+/// se quedaban todos en memoria. El siguiente `symphony` lo vuelve a arrancar.
+const IDLE_EXIT: Duration = Duration::from_secs(10 * 60);
+const IDLE_CHECK: Duration = Duration::from_secs(30);
+
+/// Desde cuándo no hay nada que hacer.
+#[derive(Default)]
+struct Idle(Option<Instant>);
+
+impl Idle {
+    fn expired(&mut self, quiet: bool, now: Instant, limit: Duration) -> bool {
+        if !quiet {
+            self.0 = None;
+            return false;
+        }
+        now.duration_since(*self.0.get_or_insert(now)) >= limit
+    }
+}
+
 /// Plazo para atender un request. `hook.emit` puede retener una operación pesada hasta el
 /// `hold_for` del proveedor: el plazo del IPC tiene que cubrir esa espera (auditoría
 /// P13.S5). Si la cortara antes, se saltaría el cierre (registro de la herramienta, estado
@@ -442,9 +461,19 @@ pub async fn serve(home: &Path, shutdown: CancellationToken) -> Result<(), Daemo
     });
     let tracker = TaskTracker::new();
 
+    let mut idle = Idle::default();
+    let mut check = tokio::time::interval(IDLE_CHECK);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             () = shutdown.cancelled() => break,
+            _ = check.tick() => {
+                let quiet = tracker.is_empty() && !state.runtime.has_pending_work();
+                if idle.expired(quiet, Instant::now(), IDLE_EXIT) {
+                    tracing::info!("sin clientes ni agentes: el daemon se apaga y vuelve a arrancar solo");
+                    shutdown.cancel();
+                }
+            }
             accepted = listener.accept() => match accepted {
                 Ok(stream) => { tracker.spawn(handle(stream, state.clone())); }
                 Err(e) => tracing::warn!(error = %e, "fallo al aceptar una conexión"),
@@ -3717,5 +3746,24 @@ mod global_usage_tests {
                 .join("one/.symphony/symphony.db-journal")
                 .exists()
         );
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[test]
+    fn the_daemon_only_leaves_after_an_unbroken_quiet_stretch() {
+        let (t0, limit) = (Instant::now(), Duration::from_secs(600));
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut idle = Idle::default();
+        assert!(!idle.expired(true, at(0), limit));
+        assert!(!idle.expired(true, at(599), limit));
+        // Alguien se conectó: la cuenta vuelve a empezar.
+        assert!(!idle.expired(false, at(600), limit));
+        assert!(!idle.expired(true, at(700), limit));
+        assert!(!idle.expired(true, at(1299), limit));
+        assert!(idle.expired(true, at(1300), limit));
     }
 }

@@ -2767,6 +2767,13 @@ fn dropping_a_file_attaches_it_and_it_travels_with_the_message() {
     let calls = press(&mut app, KeyCode::Enter);
     assert_eq!(calls[0].params["attachments"], json!([path]));
     assert!(app.attachments.is_empty());
+    // En Windows llega tecla por tecla, a media frase.
+    typed(&mut app, &format!("mira \"{path}\""));
+    assert_eq!(app.chat_input, "mira ");
+    assert_eq!(app.attachments, [path]);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.attachments.is_empty());
     // Una ruta que no existe es texto normal.
     app.update(Msg::Paste("/no/existe.png".into()));
     assert_eq!(app.chat_input, "/no/existe.png");

@@ -2235,6 +2235,23 @@ impl Runtime {
         Ok(!self.deliver_queued(agent).await)
     }
 
+    /// ¿Hay algo que se perdería o se detendría si el daemon se apaga? Ante la duda, sí.
+    pub fn has_pending_work(&self) -> bool {
+        let live = self.live.lock().map_or(true, |l| !l.is_empty());
+        let queued = self.queued.lock().map_or(true, |q| !q.is_empty());
+        let waiting = self
+            .read_op(|c| {
+                Ok(c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM agents WHERE archived_at IS NULL AND state IN
+                     ('RUNNING','TESTING','WAITING_PROVIDER','WAITING_RESOURCE','WAITING_DEPENDENCY','PAUSED'))",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })
+            .unwrap_or(true);
+        live || queued || waiting
+    }
+
     /// Los textos en cola de un agente, para mostrarlos.
     pub fn queued_texts(&self, agent: AgentId) -> Vec<String> {
         self.queued
@@ -2702,7 +2719,24 @@ impl Runtime {
     /// sesión, a la espera del siguiente mensaje (P23.B2; antes `Esc` no podía hacerlo porque
     /// `stop` lo deja en `CANCELLED`).
     pub async fn interrupt(&self, agent_id: AgentId) -> Result<(), AgentOpError> {
-        self.live_parts(agent_id)?;
+        let (_, project, run) = self.live_parts(agent_id)?;
+        // Lo que llevaba escrito ya se leyó en pantalla: queda en la conversación, no desaparece.
+        let partial = self.bus.partial(&agent_id.to_string());
+        if !partial.trim().is_empty() {
+            let _ = self
+                .bus
+                .publish(BusEvent {
+                    project_id: project.to_string(),
+                    agent_id: Some(agent_id.to_string()),
+                    run_id: Some(run.to_string()),
+                    source: EventSource::JsonStream,
+                    event: AgentEvent::AssistantText {
+                        text: format!("{}… (interrumpido)", partial.trim_end()),
+                    },
+                    occurred_at: now_ms(),
+                })
+                .await;
+        }
         self.control(agent_id, |done| Control::Stop {
             status: RunStatus::Killed,
             end: RunEndReason::UserStop,
