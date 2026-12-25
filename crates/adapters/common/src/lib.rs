@@ -298,6 +298,13 @@ tests and anything else. In chat replies, use [[symphony:title]], [[symphony:bul
 pub const ENV_HARNESS_STYLE: &str = "SYMPHONY_HARNESS_STYLE";
 pub const FLINTSTONE_PROMPT: &str = " Reply in Flintstone style: be compressed and direct, with no filler. Keep only the answer and necessary details.";
 
+/// Carpeta (dentro del home del proyecto) y nombres de los envoltorios que ponen en la cola de
+/// comandos pesados a los CLIs sin harness ni hooks.
+pub const SHIMS_DIR: &str = "shims";
+pub const SHIMS: [&str; 12] = [
+    "cargo", "npm", "pnpm", "yarn", "bun", "npx", "pytest", "go", "dotnet", "gradle", "mvn", "make",
+];
+
 pub fn harness_prompt(req: &SpawnRequest) -> String {
     let mut prompt = HARNESS_PROMPT.to_owned();
     if req

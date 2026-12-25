@@ -13,7 +13,7 @@ use rmcp::{ErrorData, ServiceExt, schemars, tool, tool_handler, tool_router, tra
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{client, harness};
+use crate::{client, harness, heavy};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SearchArgs {
@@ -74,39 +74,6 @@ impl Broker {
         }
         let mut conn = client::connect_or_start(&self.home).await.map_err(fail)?;
         client::call(&mut conn, method, params).await.map_err(fail)
-    }
-
-    /// Pide turno al daemon si el comando es pesado (compilar, probar, instalar). `Some(op)` si
-    /// ocupa un slot que hay que soltar. Sin agente o sin daemon, el comando corre igual.
-    async fn begin(&self, command: &str) -> Result<Option<String>, ErrorData> {
-        if self.agent.is_none() || !symphony_scheduler::classify("shell", Some(command)).is_heavy()
-        {
-            return Ok(None);
-        }
-        let provider = env("SYMPHONY_PROVIDER");
-        let hold = symphony_adapter_common::hooks::HoldTimes::for_provider(provider.as_deref())
-            .client_secs;
-        let op = format!("shell:{}", symphony_core::RunId::new());
-        let params = json!({
-            "op": op, "command": command, "provider": provider, "agent_id": self.agent,
-        });
-        let asked = async {
-            let mut conn = client::connect_or_start(&self.home).await.ok()?;
-            client::call_within(
-                &mut conn,
-                "op.begin",
-                params,
-                std::time::Duration::from_secs(hold),
-            )
-            .await
-            .ok()
-        }
-        .await;
-        match asked {
-            Some(v) if v["decision"] == "deny" => Err(fail(text_of(&v, "reason"))),
-            Some(v) if v["held"] == true => Ok(Some(op)),
-            _ => Ok(None),
-        }
     }
 }
 
@@ -312,7 +279,16 @@ impl Broker {
         description = "Run a shell command and return its exit code, stdout and stderr. Commands that exceed the time limit are killed."
     )]
     async fn shell(&self, Parameters(a): Parameters<ShellArgs>) -> Result<String, ErrorData> {
-        let op = self.begin(&a.command).await?;
+        // Pide turno si el comando es pesado; sin agente, corre directo.
+        let turn = match &self.agent {
+            Some(agent) => heavy::begin(&self.home, agent, &a.command).await,
+            None => heavy::Turn::Free,
+        };
+        let op = match turn {
+            heavy::Turn::Denied(why) => return Err(fail(why)),
+            heavy::Turn::Held(op) => Some(op),
+            heavy::Turn::Free => None,
+        };
         let out = harness::shell(
             &self.root,
             &a.command,
@@ -321,7 +297,7 @@ impl Broker {
         )
         .await;
         if let Some(op) = op {
-            let _ = self.ask("op.end", json!({ "op": op })).await;
+            heavy::end(&self.home, &op).await;
         }
         out.map_err(fail)
     }

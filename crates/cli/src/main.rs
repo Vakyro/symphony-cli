@@ -1,5 +1,6 @@
 mod client;
 mod harness;
+mod heavy;
 mod hook;
 mod mcp;
 mod ollama_chat;
@@ -574,6 +575,10 @@ fn talks(base: &std::path::Path) -> Vec<String> {
 }
 
 fn main() -> miette::Result<()> {
+    // Enlazado como `cargo`, `npm`…: no es `symphony`, es ese programa con turno.
+    if let Some(name) = heavy::shim_name() {
+        std::process::exit(heavy::run_shim(&name));
+    }
     let cli = Cli::parse();
     // Antes que nada: un hook nunca puede fallar por el home, el runtime o el daemon.
     if let Some(Cmd::Hook {

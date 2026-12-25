@@ -72,6 +72,37 @@ fn missing_deps_hint(worktree: &Path) -> Option<String> {
     ))
 }
 
+/// Deja al día los envoltorios y devuelve un `PATH` que empieza por ellos. `None` (y el CLI corre
+/// sin cola) si no se pueden crear.
+fn shims_path(home: &Path, symphony: &Path) -> Option<String> {
+    let dir = home.join(symphony_adapter_common::SHIMS_DIR);
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = |p: &Path| {
+        std::fs::metadata(p)
+            .and_then(|m| Ok((m.len(), m.modified()?)))
+            .ok()
+    };
+    let current = stamp(symphony)?;
+    for name in symphony_adapter_common::SHIMS {
+        let link = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if stamp(&link) == Some(current) {
+            continue;
+        }
+        // Uno viejo en uso no se puede borrar en Windows: sirve igual, se renueva otro día.
+        let _ = std::fs::remove_file(&link);
+        if !link.exists()
+            && std::fs::hard_link(symphony, &link).is_err()
+            && let Err(e) = std::fs::copy(symphony, &link)
+        {
+            tracing::warn!(link = %link.display(), error = %e, "no se pudo crear el envoltorio");
+            return None;
+        }
+    }
+    let mut dirs = vec![dir];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH")?));
+    std::env::join_paths(dirs).ok()?.into_string().ok()
+}
+
 /// Límites del SO según `[performance]` del `config.toml` (se relee en cada lanzamiento).
 pub(crate) fn os_limits(home: &Path) -> symphony_process::Limits {
     let limits = symphony_core::load_or_create(&symphony_core::SymphonyHome::user_for(home))
@@ -572,6 +603,14 @@ impl Runtime {
             }
         }
         env.extend(self.build_env(&l.worktree));
+        // Antigravity y Junie usan sus propias herramientas: sus comandos pesados piden turno a
+        // través de los envoltorios (ADR-0028 §3).
+        if matches!(l.provider_id.as_str(), "google" | "junie")
+            && let Some(hook) = &self.hook
+            && let Some(path) = shims_path(&self.home, &hook.program)
+        {
+            env.push(("PATH".into(), path));
+        }
         env.extend(self.shared_env(&l).await);
         let expanded_attachments = crate::attachments::expand(&l.attachments);
         let spawn_req = SpawnRequest {
